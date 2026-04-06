@@ -1,6 +1,16 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+/* Vazirmatn v33.003 (variable) — OFL, https://github.com/rastikerdar/vazirmatn */
+@font-face {
+  font-family: Vazirmatn;
+  src: url("/fonts/vazirmatn/Vazirmatn-variable.woff2")
+    format("woff2-variations");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* shadcn neutral dark palette + Tailwind @theme mapping */
 :root {
   --radius: 0.625rem;
@@ -34,8 +44,45 @@
   --sheet-chip-bg: oklch(1 0 0 / 10%);
   --sheet-chip-border: oklch(1 0 0 / 16%);
   --sheet-chip-hover-bg: oklch(1 0 0 / 16%);
-  /* Repeat barlines + % glyphs — darker than --sheet-ink so they don’t glare on dark paper */
-  --sheet-repeat-bar: oklch(0.58 0.03 85);
+  /* Repeat barlines + % glyphs — darker on dark sheet (was ~0.58; too light vs paper) */
+  --sheet-repeat-bar: oklch(0.45 0.04 85);
+  --bg: var(--background);
+  --panel: var(--card);
+  --text: var(--foreground);
+}
+
+/* Light theme — toggled via `html.light` (see theme-preference + layout script). */
+html.light {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.96 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.96 0 0);
+  --muted-foreground: oklch(0.45 0 0);
+  --accent: oklch(0.96 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(0.9 0 0);
+  --input: oklch(0.9 0 0);
+  --ring: oklch(0.55 0 0);
+  --sheet-bg: oklch(0.98 0.006 85);
+  --sheet-ink: oklch(0.22 0.02 85);
+  --sheet-muted: oklch(0.48 0.02 85);
+  --sheet-edge: oklch(0 0 0 / 10%);
+  --sheet-cell-divider: oklch(0 0 0 / 8%);
+  --sheet-input-bg: oklch(0 0 0 / 4%);
+  --sheet-input-focus-bg: oklch(0 0 0 / 7%);
+  --sheet-chip-bg: oklch(0 0 0 / 5%);
+  --sheet-chip-border: oklch(0 0 0 / 12%);
+  --sheet-chip-hover-bg: oklch(0 0 0 / 9%);
+  --sheet-repeat-bar: oklch(0.52 0.04 85);
   --bg: var(--background);
   --panel: var(--card);
   --text: var(--foreground);
@@ -68,15 +115,21 @@
 }
 
 @layer base {
-  html {
+  html.dark {
     color-scheme: dark;
+  }
+  html.light {
+    color-scheme: light;
+  }
+  html {
+    view-transition-name: root;
   }
   * {
     @apply border-border;
   }
   body {
     @apply bg-background text-foreground antialiased;
-    font-family: system-ui, -apple-system, sans-serif;
+    font-family: Vazirmatn, system-ui, -apple-system, sans-serif;
     line-height: 1.45;
     min-height: 100vh;
   }
@@ -88,9 +141,26 @@
   }
 }
 
+@supports (view-transition-name: root) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 0.4s;
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @supports (view-transition-name: root) {
+    ::view-transition-old(root),
+    ::view-transition-new(root) {
+      animation-duration: 1ms;
+    }
+  }
+}
+
 .chart-page header {
   padding: 0;
-  border-bottom: 1px solid var(--border);
+  border-block-end: 1px solid var(--border);
   background: var(--card);
 }
 .chart-page header h1 {
@@ -103,14 +173,32 @@
   color: var(--muted-foreground);
   max-width: 48rem;
 }
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.65rem 1rem;
-  align-items: flex-end;
-  padding: 0.85rem 1.25rem;
-  background: var(--muted);
-  border-bottom: 1px solid var(--border);
+/* Mobile full-screen sheets: slide up from bottom (`translate-y`); explicit transition (Tailwind may use `translate`). */
+@media (max-width: 1023.98px) {
+  aside.chart-mobile-sheet {
+    transition-property: transform, translate, opacity;
+    transition-duration: 300ms;
+    transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+  }
+}
+
+@media (max-width: 1023.98px) and (prefers-reduced-motion: reduce) {
+  aside.chart-mobile-sheet {
+    transition: none;
+  }
+}
+
+.app-layout {
+  min-height: 0;
+}
+.layout-chart-main {
+  min-height: 0;
+}
+.layout-control-rail .control-rail-inner {
+  min-height: 0;
+}
+.mobile-bottom-nav {
+  box-shadow: 0 -4px 24px oklch(0 0 0 / 25%);
 }
 .field {
   display: flex;
@@ -118,42 +206,22 @@
   gap: 0.35rem;
 }
 .field.field-embellish {
-  min-width: 9rem;
+  min-inline-size: 9rem;
 }
 .field.field-range {
-  min-width: 7.5rem;
+  min-inline-size: 7.5rem;
+}
+.layout-control-rail .field.field-embellish {
+  min-inline-size: 0;
+}
+.layout-control-rail .field.field-range {
+  min-inline-size: 0;
 }
 .field .range-readout {
   font-size: 0.72rem;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
   min-height: 1em;
-}
-.actions {
-  display: flex;
-  gap: 0.45rem;
-  align-items: flex-end;
-  margin-left: auto;
-}
-.song-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-  align-items: flex-end;
-  width: 100%;
-  padding-top: 0.15rem;
-  border-top: 1px solid var(--border);
-  margin-top: 0.35rem;
-}
-@media (min-width: 900px) {
-  .song-actions {
-    width: auto;
-    border-top: none;
-    margin-top: 0;
-    padding-top: 0;
-    margin-left: 0.5rem;
-    flex: 1 1 14rem;
-  }
 }
 .toolbar button.native-like {
   background: var(--primary);
@@ -242,43 +310,41 @@
   animation: loading-pulse 1.2s ease-in-out infinite;
 }
 
-.metronome-count-in {
+/* Count-in: always LTR so beat dots and flex rows follow musical order under page RTL. */
+#metronomeCountIn {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+/* Count-in UI: shell is fixed dialog in TSX; panel styles only (no open/close transition). */
+.metronome-count-in-dialog-content {
   display: flex;
   align-items: center;
+  justify-content: center;
   flex-wrap: wrap;
-  gap: 0.65rem 0.85rem;
-  padding: 0.45rem 0.75rem;
-  margin: 0 0 0.5rem;
+  gap: 1.25rem 1.5rem;
+  padding: 1.5rem 2rem;
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-.metronome-count-in[hidden] {
-  display: none;
-}
-.metronome-count-in-label {
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--muted-foreground);
+  border-radius: var(--radius-xl);
 }
 .metronome-dots {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: 1.1rem;
   align-items: flex-start;
 }
 .metronome-measure-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 1rem;
   align-items: center;
 }
 .metronome-dot {
-  width: 0.7rem;
-  height: 0.7rem;
+  width: 1.2rem;
+  height: 1.2rem;
   border-radius: 50%;
-  border: 2px solid var(--primary);
+  border: 3px solid var(--primary);
   background: transparent;
   box-sizing: border-box;
   flex-shrink: 0;
@@ -312,6 +378,13 @@
   color: var(--muted-foreground);
   font-weight: 400;
 }
+
+/* Chord grid is always left-to-right (notation / playback order). */
+#measures {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
 .staff-sheet {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
@@ -320,9 +393,16 @@
   max-width: 100%;
   gap: 0;
   background: var(--sheet-bg);
-  border-top: 1px solid var(--sheet-edge);
-  border-bottom: 1px solid var(--sheet-edge);
+  border-block-start: 1px solid var(--sheet-edge);
+  border-block-end: 1px solid var(--sheet-edge);
   box-shadow: inset 0 1px 0 oklch(1 0 0 / 6%);
+}
+.beat-slot label.beat-slot-label-empty {
+  display: block;
+  min-height: 0.35rem;
+  font-size: 0;
+  line-height: 0;
+  visibility: hidden;
 }
 .measure-cell {
   position: relative;
@@ -332,8 +412,8 @@
   background: transparent;
   border-radius: 0;
   border: none;
-  border-right: 1px solid var(--sheet-cell-divider);
-  border-bottom: 1px solid var(--sheet-cell-divider);
+  border-inline-end: 1px solid var(--sheet-cell-divider);
+  border-block-end: 1px solid var(--sheet-cell-divider);
   padding: 0.2rem 0.35rem 1.85rem;
   display: flex;
   flex-direction: column;
@@ -341,11 +421,16 @@
   box-sizing: border-box;
 }
 .measure-cell:last-child {
-  border-right: none;
+  border-inline-end: none;
 }
 .measure-cell.playing {
   background: oklch(0.55 0.18 264 / 18%);
   box-shadow: inset 0 0 0 2px var(--primary);
+}
+/* Stronger cue when paused so the bar stays obvious if focus/theme flattens the default tint. */
+#measures.measures-playback-paused .measure-cell.playing {
+  background: oklch(0.55 0.22 264 / 34%);
+  box-shadow: inset 0 0 0 3px var(--primary);
 }
 #measures.measures-live-seekable .measure-cell {
   cursor: pointer;
@@ -409,28 +494,28 @@
   color: var(--sheet-muted);
 }
 .measure-cell.bl-single {
-  border-left: 2px solid var(--sheet-ink);
-  margin-left: -1px;
+  border-inline-start: 2px solid var(--sheet-ink);
+  margin-inline-start: -1px;
 }
 .measure-cell.br-single {
-  border-right: 2px solid var(--sheet-ink);
+  border-inline-end: 2px solid var(--sheet-ink);
 }
 .measure-cell.bl-double {
-  border-left: 3px double var(--sheet-ink);
-  margin-left: -1px;
+  border-inline-start: 3px double var(--sheet-ink);
+  margin-inline-start: -1px;
 }
 .measure-cell.br-double {
-  border-right: 3px double var(--sheet-ink);
+  border-inline-end: 3px double var(--sheet-ink);
 }
 .measure-cell.bl-repeat {
-  border-left: 2px solid var(--sheet-repeat-bar);
+  border-inline-start: 2px solid var(--sheet-repeat-bar);
   box-shadow:
     inset 10px 0 0 -6px var(--sheet-repeat-bar),
     inset 14px 0 0 -8px var(--sheet-repeat-bar);
-  margin-left: -1px;
+  margin-inline-start: -1px;
 }
 .measure-cell.br-repeat {
-  border-right: 2px solid var(--sheet-repeat-bar);
+  border-inline-end: 2px solid var(--sheet-repeat-bar);
   box-shadow:
     inset -10px 0 0 -6px var(--sheet-repeat-bar),
     inset -14px 0 0 -8px var(--sheet-repeat-bar);
@@ -438,7 +523,7 @@
 .rehearse-tag {
   position: absolute;
   top: 2px;
-  left: 4px;
+  inset-inline-start: 4px;
   z-index: 2;
   font-size: 0.58rem;
   font-weight: 800;
@@ -448,7 +533,7 @@
 .ending-tag {
   position: absolute;
   top: 2px;
-  right: 4px;
+  inset-inline-end: 4px;
   z-index: 2;
   font-size: 0.55rem;
   color: oklch(0.78 0.14 75);
@@ -457,7 +542,7 @@
 .jump-nav-tag {
   position: absolute;
   bottom: 1.05rem;
-  left: 4px;
+  inset-inline-start: 4px;
   z-index: 2;
   font-size: 0.5rem;
   font-weight: 700;
@@ -471,7 +556,7 @@
 .measure-num {
   position: absolute;
   bottom: 1.45rem;
-  left: 0.25rem;
+  inset-inline-start: 0.25rem;
   font-size: 0.62rem;
   color: var(--sheet-muted);
   font-variant-numeric: tabular-nums;
@@ -496,8 +581,7 @@
 .symbol-chips {
   position: absolute;
   bottom: 0.15rem;
-  left: 0.2rem;
-  right: 0.2rem;
+  inset-inline: 0.2rem;
   display: flex;
   flex-wrap: wrap;
   gap: 0.2rem;
@@ -534,10 +618,19 @@
   height: 100%;
   display: block;
 }
-/* In-flow header row: add-symbol + delete (was absolutely positioned over beats). */
+/* Per-measure actions row (add-symbol + delete). */
 .measure-tools.measure-header {
   position: relative;
   z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.28rem;
+  width: 100%;
+  margin-bottom: 0.5rem;
+  flex-shrink: 0;
+}
+.measure-tools.measure-header .measure-header-actions {
   display: flex;
   flex-direction: row;
   flex-wrap: nowrap;
@@ -545,8 +638,7 @@
   justify-content: flex-end;
   gap: 0.15rem;
   width: 100%;
-  margin-bottom: 0.5rem;
-  flex-shrink: 0;
+  min-width: 0;
 }
 .measure-tools.measure-header .add-symbol-mount {
   flex: 0 1 auto;
@@ -587,7 +679,8 @@
   gap: 0.5rem;
   align-items: center;
 }
-#status {
+#status,
+#status-rail {
   margin: 0.75rem 1.25rem;
   padding: 0.65rem 0.85rem;
   background: var(--panel);
@@ -597,7 +690,15 @@
   white-space: pre-wrap;
   border: 1px solid var(--border);
 }
-#status.err {
+.status-below-chart #status {
+  margin: 0;
+}
+.status-in-rail#status-rail {
+  margin-inline: 0;
+  margin-block: 0.5rem 0;
+}
+#status.err,
+#status-rail.err {
   color: #f5a8a8;
   border-color: #633;
 }
@@ -622,18 +723,8 @@ code {
     gap: 0.5rem 1rem;
     margin-bottom: 0.5rem;
   }
-  .toolbar {
-    padding: 0.65rem 0.5rem;
-    gap: 0.5rem 0.65rem;
-  }
-  .toolbar .actions {
-    margin-left: 0;
-    width: 100%;
-    flex-basis: 100%;
-    justify-content: stretch;
-  }
-  .toolbar .actions button {
-    flex: 1;
+  .mobile-app-panel .control-fields-stack .field {
+    min-inline-size: 100%;
   }
   .field {
     min-width: calc(50% - 0.35rem);
@@ -645,29 +736,28 @@ code {
   }
   .staff-sheet {
     grid-template-columns: 1fr;
-    border-left: none;
-    border-right: none;
+    border-inline: none;
     border-radius: 0;
   }
   .measure-cell {
     width: 100%;
     max-width: 100%;
-    border-right: none;
-    border-bottom: 1px solid var(--sheet-cell-divider);
+    border-inline-end: none;
+    border-block-end: 1px solid var(--sheet-cell-divider);
     padding: 1.35rem 0.45rem 0.45rem;
     min-height: 0;
   }
   .measure-cell:last-child {
-    border-bottom: none;
+    border-block-end: none;
   }
   .measure-num {
     bottom: auto;
     top: 0.35rem;
-    left: 0.45rem;
+    inset-inline-start: 0.45rem;
   }
   .rehearse-tag {
     top: 0.28rem;
-    left: 2rem;
+    inset-inline-start: 2rem;
     max-width: calc(100% - 5rem);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -675,11 +765,11 @@ code {
   }
   .ending-tag {
     top: 0.28rem;
-    right: 0.45rem;
+    inset-inline-end: 0.45rem;
   }
   .jump-nav-tag {
     bottom: 1.15rem;
-    left: 0.45rem;
+    inset-inline-start: 0.45rem;
     max-width: calc(100% - 5rem);
     font-size: 0.48rem;
   }
@@ -698,8 +788,7 @@ code {
   .symbol-chips {
     position: relative;
     bottom: auto;
-    left: auto;
-    right: auto;
+    inset-inline: auto;
     margin-top: 0.4rem;
     justify-content: flex-start;
     min-height: 0;
@@ -710,7 +799,7 @@ code {
     padding-bottom: 0.4rem;
     border-bottom: 1px solid var(--sheet-cell-divider);
     align-items: stretch;
-    gap: 0.4rem;
+    gap: 0.35rem;
   }
   .measure-tools.measure-header .add-symbol-mount {
     flex: 1 1 auto;
@@ -731,9 +820,13 @@ code {
   .row-add {
     padding: 0 0.35rem;
   }
-  #status {
+  #status,
+  #status-rail {
     margin: 0.5rem 0.35rem;
     font-size: 0.78rem;
+  }
+  .status-below-chart #status {
+    margin: 0;
   }
   .chart-page header {
     padding: 0.75rem 0.5rem;
@@ -747,5 +840,219 @@ code {
   .field {
     min-width: 100%;
     flex: 1 1 100%;
+  }
+}
+
+/* Radix Select — trigger + dropdown item: clipped label scroll + trailing ellipsis */
+@keyframes select-trigger-marquee-ltr {
+  0%,
+  15% {
+    transform: translateX(0);
+  }
+  40%,
+  55% {
+    transform: translateX(calc(-1 * var(--select-marquee-delta, 0px)));
+  }
+  80%,
+  100% {
+    transform: translateX(0);
+  }
+}
+
+@keyframes select-trigger-marquee-rtl {
+  0%,
+  15% {
+    transform: translateX(0);
+  }
+  40%,
+  55% {
+    transform: translateX(var(--select-marquee-delta, 0px));
+  }
+  80%,
+  100% {
+    transform: translateX(0);
+  }
+}
+
+@keyframes select-trigger-ellipsis-fade {
+  0%,
+  15% {
+    opacity: 1;
+  }
+  15.01%,
+  79.99% {
+    opacity: 0;
+  }
+  80%,
+  100% {
+    opacity: 1;
+  }
+}
+
+.select-trigger-value-region[data-overflows="true"]
+  [data-slot="select-value-marquee-inner"],
+.select-item-value-region[data-overflows="true"]
+  [data-slot="select-item-marquee-inner"] {
+  animation: select-trigger-marquee-ltr 6.5s ease-in-out infinite;
+}
+
+:dir(rtl)
+  .select-trigger-value-region[data-overflows="true"]
+  [data-slot="select-value-marquee-inner"],
+:dir(rtl)
+  .select-item-value-region[data-overflows="true"]
+  [data-slot="select-item-marquee-inner"] {
+  animation-name: select-trigger-marquee-rtl;
+}
+
+.select-trigger-value-region[data-overflows="true"]::after {
+  content: "…";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  padding-inline-start: 0.15em;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    to left,
+    var(--secondary) 45%,
+    color-mix(in oklch, var(--secondary) 0%, transparent) 100%
+  );
+  animation: select-trigger-ellipsis-fade 6.5s ease-in-out infinite;
+}
+
+.select-item-value-region[data-overflows="true"]::after {
+  content: "…";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  padding-inline-start: 0.15em;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    to left,
+    var(--popover) 45%,
+    color-mix(in oklch, var(--popover) 0%, transparent) 100%
+  );
+  animation: select-trigger-ellipsis-fade 6.5s ease-in-out infinite;
+}
+
+/* Ellipsis sits on inline-end; gradient must point into the text (physical left in LTR, physical right in RTL). */
+:dir(rtl) .select-trigger-value-region[data-overflows="true"]::after {
+  background: linear-gradient(
+    to right,
+    var(--secondary) 45%,
+    color-mix(in oklch, var(--secondary) 0%, transparent) 100%
+  );
+}
+
+:dir(rtl) .select-item-value-region[data-overflows="true"]::after {
+  background: linear-gradient(
+    to right,
+    var(--popover) 45%,
+    color-mix(in oklch, var(--popover) 0%, transparent) 100%
+  );
+}
+
+/* Narrow viewports: readable option labels (wrap) instead of a tiny marquee strip */
+@media (max-width: 767px) {
+  .select-item-value-region {
+    overflow: visible;
+  }
+
+  .select-item-value-region::after {
+    display: none;
+  }
+
+  .select-item-value-region[data-overflows="true"]
+    [data-slot="select-item-marquee-inner"],
+  .select-item-value-region:not([data-overflows])
+    [data-slot="select-item-marquee-inner"] {
+    animation: none;
+    transform: none;
+    flex-wrap: wrap;
+    height: auto;
+    min-block-size: 0;
+    white-space: normal;
+  }
+
+  .select-item-value-region[data-overflows="true"]
+    [data-slot="select-item-marquee-inner"]
+    > span,
+  .select-item-value-region:not([data-overflows])
+    [data-slot="select-item-marquee-inner"]
+    > span {
+    display: block;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .select-trigger-value-region[data-overflows="true"]
+    [data-slot="select-value-marquee-inner"] {
+    animation: none;
+    transform: none;
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .select-trigger-value-region[data-overflows="true"]
+    [data-slot="select-value-marquee-inner"]
+    [data-slot="select-value"] {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .select-trigger-value-region[data-overflows="true"]::after {
+    animation: none;
+    opacity: 1;
+  }
+
+  .select-item-value-region[data-overflows="true"]
+    [data-slot="select-item-marquee-inner"] {
+    animation: none;
+    transform: none;
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .select-item-value-region[data-overflows="true"]
+    [data-slot="select-item-marquee-inner"]
+    > span {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: block;
+  }
+
+  .select-item-value-region[data-overflows="true"]::after {
+    animation: none;
+    opacity: 1;
   }
 }

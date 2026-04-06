@@ -8,7 +8,13 @@ import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
 import { SoundBankLoader, SpessaSynthProcessor } from "spessasynth_core";
 import { AddSymbolSelect } from "@/components/add-symbol-select";
-import { SYMBOL_OPTIONS } from "@/lib/chord-chart/measure-symbol-options";
+import { I18nProvider } from "@/i18n/context";
+import { formatNumberForUi, localizeDigitRunsInString } from "@/i18n/format";
+import { t } from "@/i18n/runtime";
+import {
+  SYMBOL_OPTIONS,
+  symbolLabelForId,
+} from "@/lib/chord-chart/measure-symbol-options";
 import {
   BASS_INSTRUMENT_OPTIONS,
   CHORD_INSTRUMENT_OPTIONS,
@@ -27,6 +33,7 @@ import {
   parseIRealMeasuresOnly,
   splitPlainIRealPlaylist,
 } from "@/lib/ireal-parser";
+import { getLocaleSnapshot } from "@/lib/locale-preference";
 import { audioBufferToMp3Blob } from "@/lib/mp3-export";
 import {
   findPresetBySubstr,
@@ -43,6 +50,15 @@ export type ToolbarDisabledPatch = Partial<{
   playChartButtonText?: string;
 }>;
 
+export type AppInitOverlayPatch = {
+  visible: boolean;
+  message?: string;
+  /** When true, show error styling and a recovery action in the shell UI. */
+  isError?: boolean;
+};
+
+export type SongTitleDialogMode = "new" | "save-as";
+
 export type ChordChartUiBridge = {
   openImportDialog: () => void;
   closeImportDialog: () => void;
@@ -52,15 +68,36 @@ export type ChordChartUiBridge = {
   closeExportMp3Dialog: () => void;
   /** Keeps shadcn `<Button disabled>` in sync — React resets imperative `.disabled` on re-render. */
   patchToolbarDisabled?: (patch: ToolbarDisabledPatch) => void;
+  /** Full-page init / error overlay in the React shell (slim `#loading-banner` stays hidden). */
+  setAppInitOverlay?: (patch: AppInitOverlayPatch) => void;
+  openSongTitleDialog?: (mode: SongTitleDialogMode) => void;
+  closeSongTitleDialog?: () => void;
 };
 
 let chordChartUiBridge: ChordChartUiBridge | null = null;
 
+/** Which flow opened the React song title / composer dialog (`null` when closed or idle). */
+let pendingSongTitleDialog: SongTitleDialogMode | null = null;
+
 /** Dialog actions live in Radix portals; nodes may not exist when `attachChordChartApp` runs. */
 let chartDialogClickDelegationAttached = false;
+let exportSongSearchListenerAttached = false;
+let sf2LocaleChangeListener: (() => void) | null = null;
+
+export function clearSongTitleDialogPending(): void {
+  pendingSongTitleDialog = null;
+}
 
 export function setChordChartUiBridge(bridge: ChordChartUiBridge | null): void {
   chordChartUiBridge = bridge;
+}
+
+function notifyAppInitOverlay(
+  visible: boolean,
+  message?: string,
+  isError = false,
+) {
+  chordChartUiBridge?.setAppInitOverlay?.({ visible, message, isError });
 }
 
 const SF2_FILE = "/assets/sounds/irealsounds-2024-8.sf2";
@@ -226,18 +263,22 @@ function mountAddSymbolSelectRoots() {
     const root = createRoot(host);
     addSymbolRoots.set(idx, root);
     root.render(
-      createElement(AddSymbolSelect, {
-        measureIndex: idx,
-        nativeSelectId: `addSymbol-m${idx}`,
-        onPick: (symbolId) => {
-          if (!measures[idx].symbols.includes(symbolId)) {
-            const beatCount = getBeatCount(styleSelEl.value, timeSigEl.value);
-            applyRepeatSymbolRules(measures[idx], symbolId, beatCount);
-            measures[idx].symbols.push(symbolId);
-          }
-          renderMeasures();
-        },
-      }),
+      createElement(
+        I18nProvider,
+        null,
+        createElement(AddSymbolSelect, {
+          measureIndex: idx,
+          nativeSelectId: `addSymbol-m${idx}`,
+          onPick: (symbolId) => {
+            if (!measures[idx].symbols.includes(symbolId)) {
+              const beatCount = getBeatCount(styleSelEl.value, timeSigEl.value);
+              applyRepeatSymbolRules(measures[idx], symbolId, beatCount);
+              measures[idx].symbols.push(symbolId);
+            }
+            renderMeasures();
+          },
+        }),
+      ),
     );
   }
 }
@@ -305,13 +346,6 @@ const STYLE_BEAT_MODE = new Map([
   ["jazz-latin", "quarterPulse"],
   ["jazz-afro-12-8", "compoundDuple"],
 ]);
-
-const BEAT_MODE_LABEL = {
-  quarterPulse: "Quarter beats",
-  swingTwoFeel: "Swing (half-note feel)",
-  compoundDuple: "Compound (dotted-quarter beats)",
-  halfNotePulse: "Half-note beats",
-};
 
 function parseTimeSig(ts) {
   const p = String(ts).split("/").map(Number);
@@ -1256,7 +1290,10 @@ async function createLiveSynthAudioWorkletNode(ctx) {
     node.port.onmessage = (e) => {
       const d = e.data;
       if (d?.type === "patchError") {
-        setStatus(String(d.message || "Instrument change failed"), true);
+        setStatus(
+          String(d.message || t("status.instrumentChangeFailed")),
+          true,
+        );
         return;
       }
       if (d?.type === "ready") {
@@ -1978,15 +2015,25 @@ function applyMixFromControls() {
 
 function updateMixReadouts() {
   if (chordVolOutEl && chordVolEl)
-    chordVolOutEl.textContent = `${chordVolEl.value}%`;
+    chordVolOutEl.textContent = t("percentReadout.percent", {
+      n: chordVolEl.value,
+    });
   if (drumVolOutEl && drumVolEl)
-    drumVolOutEl.textContent = `${drumVolEl.value}%`;
+    drumVolOutEl.textContent = t("percentReadout.percent", {
+      n: drumVolEl.value,
+    });
   if (bassVolOutEl && bassVolEl)
-    bassVolOutEl.textContent = `${bassVolEl.value}%`;
+    bassVolOutEl.textContent = t("percentReadout.percent", {
+      n: bassVolEl.value,
+    });
   if (bassLenOutEl && bassLenEl)
-    bassLenOutEl.textContent = `${bassLenEl.value}% of beat`;
+    bassLenOutEl.textContent = t("percentReadout.percentOfBeat", {
+      n: bassLenEl.value,
+    });
   if (chordLenOutEl && chordLenEl)
-    chordLenOutEl.textContent = `${chordLenEl.value}% of beat`;
+    chordLenOutEl.textContent = t("percentReadout.percentOfBeat", {
+      n: chordLenEl.value,
+    });
 }
 
 function scheduleAtAudioTime(tAudio: number, fn: () => void) {
@@ -2058,17 +2105,25 @@ async function scheduleMetronomeCountInAudio({
   }
 }
 
+/** Outer host (`#measures`); seek cursor + `measures-live-seekable` live here. */
+let measuresSectionEl: HTMLElement | null = null;
+/** Inner grid (`#measuresGrid`); measure cells are appended here so React commits don’t wipe them. */
 let measuresEl: HTMLElement | null = null;
 let metronomeCountInEl: HTMLElement | null = null;
 let metronomeDotsEl: HTMLElement | null = null;
 let chartHead: HTMLElement | null = null;
 let statusEl: HTMLElement | null = null;
+/** Desktop right-rail log (mirrors `#status`; hidden on small viewports in layout). */
+let statusRailEl: HTMLElement | null = null;
 let loadingBanner: HTMLElement | null = null;
 let playChartBtn: HTMLButtonElement | null = null;
 let stopChartBtn: HTMLButtonElement | null = null;
-const PLAY_CHART_BUTTON_DEFAULT = "Play chart";
-const PAUSE_CHART_BUTTON_LABEL = "Pause";
-const EXPORT_MP3_BUTTON_DEFAULT = "Export MP3";
+/** Narrow header transport (`lg:hidden`); same handlers as rail. */
+let playChartBtnMobile: HTMLButtonElement | null = null;
+let stopChartBtnMobile: HTMLButtonElement | null = null;
+
+let chordChartListenersAttached = false;
+let chordChartAsyncInitStarted = false;
 let addMeasureBtn: HTMLButtonElement | null = null;
 let tempoEl: HTMLInputElement | null = null;
 let timeSigEl: HTMLSelectElement | null = null;
@@ -2098,11 +2153,13 @@ let btnExportIreal: HTMLButtonElement | null = null;
 let btnExportMp3: HTMLButtonElement | null = null;
 
 function applyToolbarDisabledPatch(patch: ToolbarDisabledPatch): void {
-  if (patch.playChart !== undefined && playChartBtn) {
-    playChartBtn.disabled = patch.playChart;
+  if (patch.playChart !== undefined) {
+    if (playChartBtn) playChartBtn.disabled = patch.playChart;
+    if (playChartBtnMobile) playChartBtnMobile.disabled = patch.playChart;
   }
-  if (patch.stopChart !== undefined && stopChartBtn) {
-    stopChartBtn.disabled = patch.stopChart;
+  if (patch.stopChart !== undefined) {
+    if (stopChartBtn) stopChartBtn.disabled = patch.stopChart;
+    if (stopChartBtnMobile) stopChartBtnMobile.disabled = patch.stopChart;
   }
   if (patch.exportMp3 !== undefined && btnExportMp3) {
     btnExportMp3.disabled = patch.exportMp3;
@@ -2110,19 +2167,17 @@ function applyToolbarDisabledPatch(patch: ToolbarDisabledPatch): void {
   if (patch.deleteSong !== undefined && btnDeleteSong) {
     btnDeleteSong.disabled = patch.deleteSong;
   }
-  if (patch.playChartButtonText !== undefined && playChartBtn) {
-    playChartBtn.textContent = patch.playChartButtonText;
-  }
   chordChartUiBridge?.patchToolbarDisabled?.(patch);
 }
 
 function populateInstrumentSelects() {
+  const loc = getLocaleSnapshot();
   if (chordInstrumentEl) {
     chordInstrumentEl.innerHTML = "";
     for (const o of CHORD_INSTRUMENT_OPTIONS) {
       const opt = document.createElement("option");
       opt.value = o.value;
-      opt.textContent = o.label;
+      opt.textContent = localizeDigitRunsInString(o.label, loc);
       chordInstrumentEl.appendChild(opt);
     }
     chordInstrumentEl.value = DEFAULT_CHORD_PRESET;
@@ -2132,7 +2187,7 @@ function populateInstrumentSelects() {
     for (const o of BASS_INSTRUMENT_OPTIONS) {
       const opt = document.createElement("option");
       opt.value = o.value;
-      opt.textContent = o.label;
+      opt.textContent = localizeDigitRunsInString(o.label, loc);
       bassInstrumentEl.appendChild(opt);
     }
     bassInstrumentEl.value = DEFAULT_BASS_PRESET;
@@ -2276,8 +2331,17 @@ let defaultSongList = [];
 let userSongs = [];
 
 let playing = false;
+/**
+ * True while `playChart()` is past its entry guard but before it finishes — covers the async gap
+ * before `playing` is set, so a second click cannot start a duplicate backing render / buffer.
+ */
+let playChartInFlight = false;
+/** True while `resumePlayChart()` is past its entry guard but before it finishes — avoids `playChart()` clearing caches mid-await. */
+let resumePlayChartInFlight = false;
 /** True between pause and resume; keeps last highlight and replay offset. */
 let playbackPaused = false;
+/** Grid `data-index` of the bar shown as active while paused (`null` when not paused). */
+let pausedPlaybackMeasureIndex: number | null = null;
 /** When true, toolbar + chart editing are disabled (rendering or playing a pre-rendered buffer). */
 let chartPlaybackUiLocked = false;
 let playTimeouts: ReturnType<typeof setTimeout>[] = [];
@@ -2292,8 +2356,6 @@ let livePlaybackPlan: BackingTrackPlan | null = null;
 /** @type {AudioBuffer | null} */
 let liveRenderedBuffer: AudioBuffer | null = null;
 let livePlaybackDrumGain = 0;
-let livePlaybackChordGain = 0;
-let livePlaybackBassGain = 0;
 let livePlaybackStyleKey = "";
 let livePlaybackTimeSig = "";
 let livePlaybackTempo = 120;
@@ -2302,10 +2364,25 @@ let bufferPlayOffsetSec = 0;
 /** `audioCtx.currentTime` when the backing buffer segment began (after count-in). */
 let bufferPlayStartAtAudio = 0;
 
+function syncStatusElements() {
+  if (typeof document === "undefined") return;
+  statusEl = document.getElementById("status");
+  statusRailEl = document.getElementById("status-rail");
+}
+
 function setStatus(msg: string, isError = false) {
-  if (!statusEl) return;
-  statusEl.textContent = msg;
-  statusEl.className = isError ? "err" : "";
+  syncStatusElements();
+  if (!statusEl && !statusRailEl) return;
+  const cls = isError ? "err" : "";
+  if (statusEl) {
+    statusEl.textContent = msg;
+    statusEl.className = cls;
+  }
+  if (statusRailEl) {
+    statusRailEl.textContent = msg;
+    // Preserve React layout classes on #status-rail; only toggle error styling.
+    statusRailEl.classList.toggle("err", isError);
+  }
 }
 
 function newSongId() {
@@ -2335,10 +2412,11 @@ function loadUserLibrary() {
     }
     const d = JSON.parse(raw);
     const arr = Array.isArray(d.songs) ? d.songs : [];
+    const unknown = t("songTitle.defaultComposer");
     userSongs = arr.map((s) => ({
       id: s.id || newSongId(),
-      title: s.title || "Untitled",
-      composer: s.composer || "Unknown",
+      title: s.title || t("measures.untitled"),
+      composer: s.composer || unknown,
       styleLabel: s.styleLabel || s.style || "Medium Swing",
       styleKey: s.styleKey || "",
       iRealKey: s.iRealKey || s.key || "C",
@@ -2364,7 +2442,10 @@ function saveUserLibrary() {
       JSON.stringify({ version: 1, songs: userSongs }),
     );
   } catch (e) {
-    setStatus(`Could not save library: ${String(e.message || e)}`, true);
+    setStatus(
+      t("status.couldNotSaveLibrary", { message: String(e.message || e) }),
+      true,
+    );
   }
 }
 
@@ -2423,40 +2504,70 @@ function buildUserSongFromIRealParsed(s) {
   };
 }
 
+function getCurrentSongTitleComposer() {
+  const v = songSelectEl?.value?.trim() || "";
+  const scratch = () => ({
+    title: t("songSelect.scratchChartTitle"),
+    composer: t("songSelect.composerDash"),
+  });
+  const unknown = t("songTitle.defaultComposer");
+  if (!v || v === "_empty") {
+    return scratch();
+  }
+  if (v.startsWith("builtin:")) {
+    const i = Number(v.slice(8));
+    const s = defaultSongList[i];
+    if (!s) return scratch();
+    const composer = (s.composer || unknown).trim() || unknown;
+    return { title: s.title, composer };
+  }
+  if (v.startsWith("user:")) {
+    const s = userSongs.find((x) => x.id === v.slice(5));
+    if (!s) return scratch();
+    const composer = (s.composer || unknown).trim() || unknown;
+    return { title: s.title, composer };
+  }
+  return scratch();
+}
+
 function rebuildSongSelectList(preferredValue) {
   const prev = preferredValue ?? songSelectEl?.value ?? "";
   if (!songSelectEl) return;
   songSelectEl.innerHTML = "";
   const scratch = document.createElement("option");
   scratch.value = "";
-  scratch.textContent = "— Custom / scratch chart —";
+  scratch.textContent = t("songSelect.scratch");
   songSelectEl.appendChild(scratch);
 
   if (defaultSongList.length) {
     const g = document.createElement("optgroup");
-    g.label = "Bundle";
+    g.label = t("songSelect.bundle");
     defaultSongList.forEach((s, i) => {
       const o = document.createElement("option");
       o.value = `builtin:${i}`;
-      o.textContent = s.title;
+      const unknown = t("songTitle.defaultComposer");
+      const composer = (s.composer || unknown).trim() || unknown;
+      o.textContent = `${s.title} — ${composer}`;
       g.appendChild(o);
     });
     songSelectEl.appendChild(g);
   }
 
   const g2 = document.createElement("optgroup");
-  g2.label = "My library";
+  g2.label = t("songSelect.myLibrary");
   if (userSongs.length === 0) {
     const o = document.createElement("option");
     o.disabled = true;
     o.value = "_empty";
-    o.textContent = "(empty — import or New song)";
+    o.textContent = t("songSelect.empty");
     g2.appendChild(o);
   } else {
     userSongs.forEach((s) => {
       const o = document.createElement("option");
       o.value = `user:${s.id}`;
-      o.textContent = s.title;
+      const unknown = t("songTitle.defaultComposer");
+      const composer = (s.composer || unknown).trim() || unknown;
+      o.textContent = `${s.title} — ${composer}`;
       g2.appendChild(o);
     });
   }
@@ -2493,7 +2604,10 @@ function applyBuiltInSong(index) {
     parsedBarSymbols = parsed.barSymbols;
   } catch (err) {
     setStatus(
-      `Could not parse “${song.title}”: ${String(err.message || err)}`,
+      t("errors.parseSong", {
+        title: song.title,
+        message: String(err.message || err),
+      }),
       true,
     );
     return;
@@ -2523,7 +2637,10 @@ function applyBuiltInSong(index) {
   updateChartHead();
   updateDrumWarning();
   setStatus(
-    `Loaded “${song.title}” (${song.composer}). Repeat marks, double bars, and rehearsal letters are read from the iReal chart when present; D.C./D.S. jumps are still approximate—verify barlines and drum meter.`,
+    t("errors.loadedWithCaveat", {
+      title: song.title,
+      composer: song.composer,
+    }),
   );
 }
 
@@ -2565,7 +2682,10 @@ function applyUserSong(id) {
       );
     } catch (err) {
       setStatus(
-        `Could not parse stored “${s.title}”: ${String(err.message || err)}`,
+        t("errors.parseStored", {
+          title: s.title,
+          message: String(err.message || err),
+        }),
         true,
       );
       return;
@@ -2582,7 +2702,14 @@ function applyUserSong(id) {
   renderMeasures();
   updateChartHead();
   updateDrumWarning();
-  setStatus(`Loaded “${s.title}” from your library.`);
+  const unknown = t("songTitle.defaultComposer");
+  const composer = (s.composer || unknown).trim() || unknown;
+  setStatus(
+    t("status.loadedFromLibrary", {
+      title: s.title,
+      composer,
+    }),
+  );
 }
 
 function drumRoleForBar(stepInOrder, orderLen, passIndex, totalPasses) {
@@ -2652,7 +2779,7 @@ function renderMeasures() {
 
     const num = document.createElement("div");
     num.className = "measure-num";
-    num.textContent = String(i + 1);
+    num.textContent = formatNumberForUi(i + 1, getLocaleSnapshot());
     cell.appendChild(num);
 
     const rt = rehearsalTag(m.symbols);
@@ -2679,22 +2806,26 @@ function renderMeasures() {
 
     const tools = document.createElement("div");
     tools.className = "measure-tools measure-header";
+
+    const actions = document.createElement("div");
+    actions.className = "measure-header-actions";
     const mount = document.createElement("div");
     mount.className = "add-symbol-mount";
     mount.dataset.measureIndex = String(i);
-    tools.appendChild(mount);
+    actions.appendChild(mount);
 
     const del = document.createElement("button");
     del.type = "button";
     del.className = "secondary danger del-measure";
     del.textContent = "✕";
-    del.title = "Delete measure";
+    del.title = t("measures.deleteMeasureTitle");
     del.addEventListener("click", () => {
       if (measures.length <= 1) return;
       measures.splice(i, 1);
       renderMeasures();
     });
-    tools.appendChild(del);
+    actions.appendChild(del);
+    tools.appendChild(actions);
 
     const chordLayer = document.createElement("div");
     chordLayer.className = "chord-layer";
@@ -2717,8 +2848,9 @@ function renderMeasures() {
         const slotWrap = document.createElement("div");
         slotWrap.className = "beat-slot";
         const lab = document.createElement("label");
-        lab.textContent = String(b + 1);
+        lab.className = "beat-slot-label-empty";
         lab.setAttribute("for", `m${i}-b${b}`);
+        lab.setAttribute("aria-hidden", "true");
         const inp = document.createElement("input");
         inp.type = "text";
         inp.id = `m${i}-b${b}`;
@@ -2728,6 +2860,10 @@ function renderMeasures() {
         inp.value = m.slots[b] != null ? m.slots[b] : "";
         inp.placeholder = "·";
         inp.autocomplete = "off";
+        inp.setAttribute(
+          "aria-label",
+          t("measures.chordSlotAria", { measure: i + 1, beat: b + 1 }),
+        );
         inp.addEventListener("input", () => {
           measures[i].slots[b] = inp.value;
         });
@@ -2747,7 +2883,10 @@ function renderMeasures() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "sym-chip";
-      btn.title = `${def ? def.label : sid} — click to remove`;
+      btn.dataset.symbolId = sid;
+      btn.title = t("measures.removeSymbolChip", {
+        label: def ? symbolLabelForId(sid) : sid,
+      });
       const ico = symbolIconHtml(sid);
       btn.innerHTML = ico
         ? `<span class="sym-icon">${ico}</span>`
@@ -2764,27 +2903,48 @@ function renderMeasures() {
   mountAddSymbolSelectRoots();
   updateChartHead();
   syncMeasureEditingDisabled();
+  /** Keep `pausedPlaybackMeasureIndex` from `pausePlayback` / anchor — do not recompute (differs from anchor and can jump to bar 0). */
+  if (playbackPaused) {
+    if (pausedPlaybackMeasureIndex == null && livePlaybackPlan) {
+      pausedPlaybackMeasureIndex = initialMeasureIndexForBuffer(
+        livePlaybackPlan,
+        bufferPlayOffsetSec,
+      );
+      dbgPause("renderMeasures filled null paused index", {
+        pausedPlaybackMeasureIndex,
+      });
+    }
+    dbgPause("renderMeasures → syncPausedPlaybackHighlightToDom", {
+      pausedPlaybackMeasureIndex,
+    });
+    syncPausedPlaybackHighlightToDom();
+  }
 }
 
 function formatKeyHeadLabel(keyVal) {
   const { letter, minor } = parseIRealKey(String(keyVal || "C"));
-  return minor ? `${letter} minor` : `${letter} major`;
+  return minor
+    ? t("keyLabel.minor", { key: letter })
+    : t("keyLabel.major", { key: letter });
 }
 
 function updateChartHead() {
   if (!chartHead || !timeSigEl || !keySigEl || !styleSelEl || !tempoEl) return;
+  const loc = getLocaleSnapshot();
   const ts = timeSigEl.value;
   const k = keySigEl.value;
   const st = styleSelEl.options[styleSelEl.selectedIndex]?.text ?? "";
-  const sk = styleSelEl.value;
-  const bc = getBeatCount(sk, ts);
-  const bm = BEAT_MODE_LABEL[getBeatMode(sk)] || getBeatMode(sk);
+  const meta = getCurrentSongTitleComposer();
+  const tempoNum = Number(tempoEl.value);
+  const tempoShown = Number.isFinite(tempoNum)
+    ? formatNumberForUi(tempoNum, loc)
+    : escapeHtml(String(tempoEl.value));
   chartHead.innerHTML = `
-    <span>Key <strong>${formatKeyHeadLabel(k)}</strong></span>
-    <span>Time <strong>${ts}</strong></span>
-    <span>Style <strong>${st}</strong></span>
-    <span>Chord grid <strong>${bc}</strong> / bar <span class="chart-beat-hint">(${bm})</span></span>
-    <span>Tempo <strong>${tempoEl.value}</strong> BPM</span>
+    <span>${t("chartHead.key")} <strong>${formatKeyHeadLabel(k)}</strong></span>
+    <span>${t("chartHead.time")} <strong>${escapeHtml(localizeDigitRunsInString(ts, loc))}</strong></span>
+    <span>${t("chartHead.style")} <strong>${escapeHtml(st)}</strong></span>
+    <span>${t("chartHead.song")} <strong>${escapeHtml(meta.title)}</strong> <span class="chart-beat-hint">(${escapeHtml(meta.composer)})</span></span>
+    <span>${t("chartHead.tempo")} <strong>${tempoShown}</strong> ${t("chartHead.bpm")}</span>
   `;
 }
 
@@ -2804,7 +2964,10 @@ function updateDrumWarning() {
     return;
   }
   drumWarnEl.hidden = false;
-  drumWarnEl.textContent = `No drum loops indexed for ${styleKeyToLabel(sk)} at ${ts}. Playback may use 4/4 clips from the same style only, or mute drums if none exist.`;
+  drumWarnEl.textContent = t("drum.noLoopsForStyle", {
+    style: styleKeyToLabel(sk),
+    meter: ts,
+  });
 }
 
 async function loadDefaultSongList() {
@@ -2849,11 +3012,14 @@ function runImportFromDialog() {
   try {
     list = splitPlainIRealPlaylist(decodeIRealHref(raw));
   } catch (e) {
-    setStatus(`Import failed: ${String(e.message || e)}`, true);
+    setStatus(
+      t("status.importFailed", { message: String(e.message || e) }),
+      true,
+    );
     return;
   }
   if (!list.length) {
-    setStatus("No tunes found in that URL.", true);
+    setStatus(t("status.noTunesInUrl"), true);
     return;
   }
   let added = 0;
@@ -2873,7 +3039,7 @@ function runImportFromDialog() {
     applyUserSong(last.id);
   }
   chordChartUiBridge?.closeImportDialog();
-  setStatus(`Imported ${added} song(s) into My library.`);
+  setStatus(t("status.imported", { count: added }));
 }
 
 function saveCurrentToLibrary() {
@@ -2884,46 +3050,53 @@ function saveCurrentToLibrary() {
     if (!s) return;
     Object.assign(s, snapshotCurrentForLibrary());
     saveUserLibrary();
-    setStatus(`Saved “${s.title}”.`);
+    setStatus(t("status.saved", { title: s.title }));
     return;
   }
-  const title = prompt("Save to library — song title", "My chart");
-  if (title == null || !String(title).trim()) return;
-  const composer = prompt("Composer", "Unknown");
-  if (composer == null) return;
-  const snap = snapshotCurrentForLibrary();
-  const ns = {
-    id: newSongId(),
-    title: String(title).trim(),
-    composer: String(composer || "Unknown").trim(),
-    ...snap,
-  };
-  userSongs.push(ns);
-  saveUserLibrary();
-  rebuildSongSelectList(`user:${ns.id}`);
-  songSelectEl.value = `user:${ns.id}`;
-  updateSongActionState();
-  setStatus(`Saved new song “${ns.title}”.`);
+  pendingSongTitleDialog = "save-as";
+  chordChartUiBridge?.openSongTitleDialog?.("save-as");
 }
 
 function newSongInLibrary() {
-  const title = prompt("New song — title", "My chart");
-  if (title == null || !String(title).trim()) return;
-  const composer = prompt("Composer", "Unknown");
-  if (composer == null) return;
+  pendingSongTitleDialog = "new";
+  chordChartUiBridge?.openSongTitleDialog?.("new");
+}
+
+export function commitSongTitleDialogFromDom() {
+  const mode = pendingSongTitleDialog;
+  if (!mode) return;
+  const titleEl = document.getElementById(
+    "song-title-dialog-title",
+  ) as HTMLInputElement | null;
+  const composerEl = document.getElementById(
+    "song-title-dialog-composer",
+  ) as HTMLInputElement | null;
+  const title = titleEl?.value?.trim() ?? "";
+  if (!title) {
+    setStatus(t("status.enterTitle"), true);
+    return;
+  }
+  const composer = (composerEl?.value ?? "").trim() || "Unknown";
+  pendingSongTitleDialog = null;
+  chordChartUiBridge?.closeSongTitleDialog?.();
+
   const snap = snapshotCurrentForLibrary();
   const ns = {
     id: newSongId(),
-    title: String(title).trim(),
-    composer: String(composer || "Unknown").trim(),
+    title,
+    composer,
     ...snap,
   };
   userSongs.push(ns);
   saveUserLibrary();
   rebuildSongSelectList(`user:${ns.id}`);
-  songSelectEl.value = `user:${ns.id}`;
+  if (songSelectEl) songSelectEl.value = `user:${ns.id}`;
   updateSongActionState();
-  setStatus(`Created “${ns.title}” from the current chart.`);
+  if (mode === "new") {
+    setStatus(t("status.created", { title: ns.title }));
+  } else {
+    setStatus(t("status.savedNew", { title: ns.title }));
+  }
 }
 
 function deleteCurrentUserSong() {
@@ -2932,7 +3105,7 @@ function deleteCurrentUserSong() {
   const id = v.slice(5);
   const s = userSongs.find((x) => x.id === id);
   if (!s) return;
-  if (!confirm(`Delete “${s.title}” from your library?`)) return;
+  if (!confirm(t("confirm.deleteSong", { title: s.title }))) return;
   const ix = userSongs.findIndex((x) => x.id === id);
   userSongs.splice(ix, 1);
   saveUserLibrary();
@@ -2985,16 +3158,73 @@ function buildExportRowForUser(id) {
   };
 }
 
+function applyExportSongListFilter() {
+  const input = document.getElementById("export-song-search");
+  const box = document.getElementById("export-song-checkboxes");
+  if (!input || !box || !(input instanceof HTMLInputElement)) return;
+  const q = input.value.trim().toLowerCase();
+  const children = Array.from(box.children);
+  let i = 0;
+  while (i < children.length) {
+    const el = children[i];
+    if (el instanceof HTMLElement && el.classList.contains("export-group")) {
+      const groupEl = el;
+      i++;
+      let anyVisible = false;
+      while (i < children.length) {
+        const next = children[i];
+        if (
+          next instanceof HTMLElement &&
+          next.classList.contains("export-group")
+        ) {
+          break;
+        }
+        if (next instanceof HTMLLabelElement) {
+          const text = (next.textContent ?? "").toLowerCase();
+          const show = !q || text.includes(q);
+          next.classList.toggle("hidden", !show);
+          if (show) anyVisible = true;
+        }
+        i++;
+      }
+      groupEl.classList.toggle("hidden", !anyVisible);
+    } else {
+      i++;
+    }
+  }
+}
+
+function attachExportSongSearchListenerOnce() {
+  if (exportSongSearchListenerAttached) return;
+  exportSongSearchListenerAttached = true;
+  document.addEventListener(
+    "input",
+    (e) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLInputElement &&
+        target.id === "export-song-search"
+      ) {
+        applyExportSongListFilter();
+      }
+    },
+    true,
+  );
+}
+
 function fillExportDialogDom() {
+  attachExportSongSearchListenerOnce();
   const box = document.getElementById("export-song-checkboxes");
   const out = document.getElementById("export-url-output");
   if (!box) return false;
   if (out) out.value = "";
+  const searchInput = document.getElementById("export-song-search");
+  if (searchInput instanceof HTMLInputElement) searchInput.value = "";
   box.innerHTML = "";
   if (defaultSongList.length) {
     const g = document.createElement("div");
     g.className = "export-group";
-    g.textContent = "Bundle";
+    g.textContent = t("songSelect.bundle");
     box.appendChild(g);
     defaultSongList.forEach((s, i) => {
       const lab = document.createElement("label");
@@ -3005,7 +3235,7 @@ function fillExportDialogDom() {
   }
   const g2 = document.createElement("div");
   g2.className = "export-group";
-  g2.textContent = "My library";
+  g2.textContent = t("songSelect.myLibrary");
   box.appendChild(g2);
   userSongs.forEach((s) => {
     const lab = document.createElement("label");
@@ -3013,6 +3243,7 @@ function fillExportDialogDom() {
     lab.innerHTML = `<input type="checkbox" class="export-cb" value="user:${s.id}" /> <span>${safe}</span>`;
     box.appendChild(lab);
   });
+  applyExportSongListFilter();
   return true;
 }
 
@@ -3020,7 +3251,7 @@ function openExportDialog() {
   chordChartUiBridge?.openExportDialog();
 }
 
-/** Call after the export dialog is open in the DOM (e.g. from a React `useEffect`). */
+/** Call after the export dialog is open in the DOM (scheduled from `onOpenChange` / the UI bridge). */
 export function syncExportDialogCheckboxes(): boolean {
   return fillExportDialogDom();
 }
@@ -3046,37 +3277,38 @@ function generateExportUrl() {
   if (!ta) return;
   if (!rows.length) {
     ta.value = "";
-    setStatus("Select at least one song to export.", true);
+    setStatus(t("status.exportNeedSong"), true);
     return;
   }
   ta.value = buildIRealbookUrl(rows);
-  setStatus(`Exported ${rows.length} song(s). Copy the URL below.`);
+  setStatus(t("status.exportDone", { count: rows.length }));
 }
 
 async function copyExportUrl() {
   const ta = document.getElementById("export-url-output");
   if (!ta?.value) {
-    setStatus("Generate a URL first.", true);
+    setStatus(t("status.generateUrlFirst"), true);
     return;
   }
   try {
     await navigator.clipboard.writeText(ta.value);
-    setStatus("URL copied to clipboard.");
-    toast.success("URL copied to clipboard.");
+    setStatus(t("status.urlCopied"));
+    toast.success(t("status.urlCopied"));
   } catch {
     ta.select();
-    setStatus("Copy blocked — URL selected; press ⌘C / Ctrl+C.");
-    toast.error("Copy blocked — URL selected; press ⌘C / Ctrl+C.");
+    setStatus(t("status.copyBlocked"));
+    toast.error(t("status.copyBlocked"));
   }
 }
 
 function populateSelects() {
   if (!timeSigEl || !keySigEl || !styleSelEl) return;
+  const loc = getLocaleSnapshot();
   timeSigEl.innerHTML = "";
   for (const ts of TIME_SIGNATURES) {
     const o = document.createElement("option");
     o.value = ts;
-    o.textContent = ts;
+    o.textContent = localizeDigitRunsInString(ts, loc);
     timeSigEl.appendChild(o);
   }
   timeSigEl.value = "4/4";
@@ -3085,7 +3317,9 @@ function populateSelects() {
   for (const k of KEYS) {
     const o = document.createElement("option");
     o.value = k;
-    o.textContent = k.endsWith("-") ? `${k.slice(0, -1)} minor` : `${k} major`;
+    o.textContent = k.endsWith("-")
+      ? t("keyLabel.minor", { key: k.slice(0, -1) })
+      : t("keyLabel.major", { key: k });
     keySigEl.appendChild(o);
   }
   keySigEl.value = "C";
@@ -3095,13 +3329,106 @@ function populateSelects() {
     for (const sk of drumManifest.styleKeys) {
       const o = document.createElement("option");
       o.value = sk;
-      o.textContent = styleKeyToLabel(sk);
+      o.textContent = localizeDigitRunsInString(styleKeyToLabel(sk), loc);
       styleSelEl.appendChild(o);
     }
     const gy = drumManifest.styleKeys.find((k) => k.includes("gypsy"));
     if (gy) styleSelEl.value = gy;
   }
   normalizeAllMeasuresSlots(styleSelEl.value, timeSigEl.value);
+}
+
+/**
+ * Update measure numbers, chord slot aria-labels, chip titles, delete button title — without
+ * `renderMeasures()` so we do not wipe imperative cells / pause highlight on locale change.
+ */
+function refreshMeasureGridLabelsForLocale() {
+  if (!measuresEl || !styleSelEl || !timeSigEl) return;
+  const loc = getLocaleSnapshot();
+  const beatCount = getBeatCount(styleSelEl.value, timeSigEl.value);
+  for (const cell of measuresEl.querySelectorAll(".measure-cell")) {
+    const i = Number(cell.dataset.index);
+    if (!Number.isFinite(i) || i < 0 || i >= measures.length) continue;
+    const numEl = cell.querySelector(".measure-num");
+    if (numEl) numEl.textContent = formatNumberForUi(i + 1, loc);
+    for (let b = 0; b < beatCount; b++) {
+      const inp = cell.querySelector(`#m${i}-b${b}`);
+      if (inp)
+        inp.setAttribute(
+          "aria-label",
+          t("measures.chordSlotAria", { measure: i + 1, beat: b + 1 }),
+        );
+    }
+    const del = cell.querySelector("button.del-measure");
+    if (del) del.title = t("measures.deleteMeasureTitle");
+    for (const btn of cell.querySelectorAll("button.sym-chip")) {
+      const sid = btn.dataset.symbolId;
+      if (!sid) continue;
+      const def = SYMBOL_BY_ID.get(sid);
+      btn.title = t("measures.removeSymbolChip", {
+        label: def ? symbolLabelForId(sid) : sid,
+      });
+    }
+  }
+}
+
+/** Keep React transport button text aligned with chart-app playback state after `t` changes. */
+function syncReactPlaybackButtonLabelForLocale() {
+  let label = t("transport.play");
+  if (playChartInFlight || resumePlayChartInFlight) {
+    label = t("transport.loading");
+  } else if (playing && activeBackingSource && !playbackPaused) {
+    label = t("transport.pause");
+  } else if (playbackPaused) {
+    label = t("transport.play");
+  }
+  applyToolbarDisabledPatch({ playChartButtonText: label });
+}
+
+/** Update native `<select>` labels when UI language changes (preserve values). */
+function refreshImperativeSelectLabelsForLocale() {
+  const loc = getLocaleSnapshot();
+  if (timeSigEl) {
+    for (let i = 0; i < timeSigEl.options.length; i++) {
+      const o = timeSigEl.options[i];
+      o.textContent = localizeDigitRunsInString(o.value, loc);
+    }
+  }
+  if (keySigEl) {
+    for (let i = 0; i < keySigEl.options.length; i++) {
+      const o = keySigEl.options[i];
+      const k = o.value;
+      o.textContent = k.endsWith("-")
+        ? t("keyLabel.minor", { key: k.slice(0, -1) })
+        : t("keyLabel.major", { key: k });
+    }
+  }
+  if (styleSelEl) {
+    for (let i = 0; i < styleSelEl.options.length; i++) {
+      const o = styleSelEl.options[i];
+      o.textContent = localizeDigitRunsInString(styleKeyToLabel(o.value), loc);
+    }
+  }
+  if (chordInstrumentEl) {
+    for (const o of chordInstrumentEl.options) {
+      const opt = CHORD_INSTRUMENT_OPTIONS.find((x) => x.value === o.value);
+      if (opt) o.textContent = localizeDigitRunsInString(opt.label, loc);
+    }
+  }
+  if (bassInstrumentEl) {
+    for (const o of bassInstrumentEl.options) {
+      const opt = BASS_INSTRUMENT_OPTIONS.find((x) => x.value === o.value);
+      if (opt) o.textContent = localizeDigitRunsInString(opt.label, loc);
+    }
+  }
+  if (songSelectEl) rebuildSongSelectList(songSelectEl.value);
+  updateChartHead();
+  updateMixReadouts();
+  refreshMeasureGridLabelsForLocale();
+  syncMeasureEditingDisabled();
+  if (playbackPaused) syncPausedPlaybackHighlightToDom();
+  updateDrumWarning();
+  syncReactPlaybackButtonLabelForLocale();
 }
 
 function syncMeasureEditingDisabled() {
@@ -3125,19 +3452,197 @@ function setPlayChartButtonLoading(loading) {
   if (loading) {
     applyToolbarDisabledPatch({
       playChart: true,
-      playChartButtonText: "Loading...",
+      playChartButtonText: t("transport.loading"),
     });
     return;
   }
   applyToolbarDisabledPatch({
     playChart: false,
-    playChartButtonText: PAUSE_CHART_BUTTON_LABEL,
+    playChartButtonText: t("transport.pause"),
   });
+}
+
+/** Call when the client root unmounts so a remount can attach listeners again. */
+export function resetChordChartAppListeners(): void {
+  chordChartListenersAttached = false;
+  if (sf2LocaleChangeListener) {
+    window.removeEventListener("sf2-locale-change", sf2LocaleChangeListener);
+    sf2LocaleChangeListener = null;
+  }
+}
+
+function bindChordChartDomRefs(): boolean {
+  measuresSectionEl = document.getElementById("measures");
+  const grid = document.getElementById("measuresGrid");
+  measuresEl = grid instanceof HTMLElement ? grid : measuresSectionEl;
+  metronomeCountInEl = document.getElementById("metronomeCountIn");
+  metronomeDotsEl = document.getElementById("metronomeDots");
+  chartHead = document.getElementById("chartHead");
+  statusEl = document.getElementById("status");
+  statusRailEl = document.getElementById("status-rail");
+  loadingBanner = document.getElementById("loading-banner");
+  playChartBtn = document.getElementById(
+    "playChart",
+  ) as HTMLButtonElement | null;
+  stopChartBtn = document.getElementById(
+    "stopChart",
+  ) as HTMLButtonElement | null;
+  playChartBtnMobile = document.getElementById(
+    "playChartMobile",
+  ) as HTMLButtonElement | null;
+  stopChartBtnMobile = document.getElementById(
+    "stopChartMobile",
+  ) as HTMLButtonElement | null;
+  addMeasureBtn = document.getElementById(
+    "addMeasure",
+  ) as HTMLButtonElement | null;
+  tempoEl = document.getElementById("tempo") as HTMLInputElement | null;
+  timeSigEl = document.getElementById("timeSig") as HTMLSelectElement | null;
+  keySigEl = document.getElementById("keySig") as HTMLSelectElement | null;
+  styleSelEl = document.getElementById("styleSel") as HTMLSelectElement | null;
+  songSelectEl = document.getElementById(
+    "songSelect",
+  ) as HTMLSelectElement | null;
+  songRepeatsEl = document.getElementById(
+    "songRepeats",
+  ) as HTMLInputElement | null;
+  drumWarnEl = document.getElementById("drumWarn");
+  chordVolEl = document.getElementById("chordVol") as HTMLInputElement | null;
+  drumVolEl = document.getElementById("drumVol") as HTMLInputElement | null;
+  chordLenEl = document.getElementById("chordLen") as HTMLInputElement | null;
+  chordVolOutEl = document.getElementById("chordVolOut");
+  drumVolOutEl = document.getElementById("drumVolOut");
+  chordLenOutEl = document.getElementById("chordLenOut");
+  bassVolEl = document.getElementById("bassVol") as HTMLInputElement | null;
+  bassVolOutEl = document.getElementById("bassVolOut");
+  bassLenEl = document.getElementById("bassLen") as HTMLInputElement | null;
+  bassLenOutEl = document.getElementById("bassLenOut");
+  embellishOnEl = document.getElementById(
+    "embellishOn",
+  ) as HTMLInputElement | null;
+  chordInstrumentEl = document.getElementById(
+    "chordInstrument",
+  ) as HTMLSelectElement | null;
+  bassInstrumentEl = document.getElementById(
+    "bassInstrument",
+  ) as HTMLSelectElement | null;
+  btnDeleteSong = document.getElementById(
+    "btnDeleteSong",
+  ) as HTMLButtonElement | null;
+  btnNewSong = document.getElementById(
+    "btnNewSong",
+  ) as HTMLButtonElement | null;
+  btnSaveSong = document.getElementById(
+    "btnSaveSong",
+  ) as HTMLButtonElement | null;
+  btnImportIreal = document.getElementById(
+    "btnImportIreal",
+  ) as HTMLButtonElement | null;
+  btnExportIreal = document.getElementById(
+    "btnExportIreal",
+  ) as HTMLButtonElement | null;
+  btnExportMp3 = document.getElementById(
+    "btnExportMp3",
+  ) as HTMLButtonElement | null;
+
+  return !!(
+    measuresSectionEl &&
+    measuresEl &&
+    playChartBtn &&
+    stopChartBtn &&
+    addMeasureBtn &&
+    tempoEl &&
+    songSelectEl
+  );
+}
+
+/**
+ * Re-query DOM nodes and re-apply prefs + chart render after layout/React remounts.
+ */
+export function refreshChordChartDom(): void {
+  bindChordChartDomRefs();
+  syncStatusElements();
+  if (!measuresEl || !playChartBtn || !stopChartBtn || !addMeasureBtn) return;
+
+  populateInstrumentSelects();
+  loadMixPrefsFromStorage();
+  applyMixFromControls();
+  populateSelects();
+  updateChartHead();
+  renderMeasures();
+  updateSongActionState();
+  updateDrumWarning();
+  syncMeasureEditingDisabled();
+  updateMixReadouts();
 }
 
 function clearPlaybackTimeouts() {
   for (const t of playTimeouts) clearTimeout(t);
   playTimeouts = [];
+}
+
+/** Dev-only: filter DevTools console by `[sf2:pause]` (also set `window.SF2_PAUSE_DEBUG = true` to force logs in prod builds). */
+function dbgPause(...args: unknown[]) {
+  if (process.env.NODE_ENV === "production") {
+    if (
+      typeof window === "undefined" ||
+      (window as Window & { SF2_PAUSE_DEBUG?: boolean }).SF2_PAUSE_DEBUG !==
+        true
+    ) {
+      return;
+    }
+  }
+  console.log("[sf2:pause]", ...args);
+}
+
+function getMeasuresGridRoot(): HTMLElement | null {
+  if (measuresEl?.isConnected) return measuresEl;
+  const grid = document.getElementById("measuresGrid");
+  if (grid instanceof HTMLElement) {
+    measuresEl = grid;
+    return grid;
+  }
+  const section = document.getElementById("measures");
+  if (section instanceof HTMLElement) {
+    measuresEl = section;
+    return section;
+  }
+  return null;
+}
+
+/** React calls these so `measuresEl` / `measuresSectionEl` stay on connected nodes. */
+export function registerMeasuresSectionEl(el: HTMLElement | null): void {
+  measuresSectionEl = el;
+}
+
+export function registerMeasuresGridEl(el: HTMLElement | null): void {
+  if (el === null) {
+    dbgPause("registerMeasuresGridEl detached (ref → null)");
+  }
+  measuresEl = el;
+}
+
+/**
+ * If React dropped imperative nodes from `#measuresGrid`, rebuild the sheet.
+ * Must run while paused too: toolbar state updates re-render the shell and React clears
+ * foreign children of the self-closing `#measuresGrid` div.
+ */
+export function repopulateMeasuresGridIfCleared(): void {
+  const root = getMeasuresGridRoot();
+  if (!root || measures.length === 0) {
+    dbgPause("repopulate skip", {
+      reason: !root ? "no root" : "measures.length===0",
+      measuresLen: measures.length,
+    });
+    return;
+  }
+  const nCells = root.querySelectorAll(".measure-cell").length;
+  if (nCells > 0) return;
+  dbgPause("repopulate → renderMeasures()", {
+    playbackPaused,
+    pausedPlaybackMeasureIndex,
+  });
+  renderMeasures();
 }
 
 function getCurrentBufferPlaybackSec() {
@@ -3149,23 +3654,54 @@ function getCurrentBufferPlaybackSec() {
   return Math.min(Math.max(0, raw), Math.max(0, dur - 0.001));
 }
 
-function updateMeasuresSeekableClass() {
-  if (!measuresEl) return;
-  const on =
-    !!playing && !!activeBackingSource && !!livePlaybackPlan && !playbackPaused;
-  measuresEl.classList.toggle("measures-live-seekable", on);
+/** True when the rendered backing buffer is connected to the destination (even if `playing` was cleared out of sync). */
+function isLiveBackingOutputActive(): boolean {
+  return (
+    activeBackingSource != null &&
+    liveRenderedBuffer != null &&
+    livePlaybackPlan != null &&
+    audioCtx != null
+  );
 }
 
-/** Snap buffer time to the start of the bar that contains it (for pause/resume). */
-function snapBufferOffsetToBarStart(plan, bufferOffsetSec) {
-  if (!plan?.barHighlights?.length) return bufferOffsetSec;
-  const eps = 0.03;
-  let barStart = -Infinity;
-  for (const h of plan.barHighlights) {
-    if (h.tSec <= bufferOffsetSec + eps && h.tSec > barStart) barStart = h.tSec;
+function updateMeasuresSeekableClass() {
+  const section =
+    measuresSectionEl?.isConnected === true
+      ? measuresSectionEl
+      : document.getElementById("measures");
+  if (!section) return;
+  const on =
+    !!playing && !!activeBackingSource && !!livePlaybackPlan && !playbackPaused;
+  section.classList.toggle("measures-live-seekable", on);
+  section.classList.toggle(
+    "measures-playback-paused",
+    playbackPaused && pausedPlaybackMeasureIndex != null,
+  );
+}
+
+/**
+ * Bar in the backing timeline that contains `bufferSec`, and its chart measure index.
+ * Uses the same barHighlights row that playback highlighting uses so resume matches the last playing measure.
+ */
+function pauseResumeAnchorFromBufferTime(plan, bufferSec) {
+  if (!plan?.barHighlights?.length) {
+    return { barStartSec: Math.max(0, bufferSec), measureIndex: 0 };
   }
-  if (!Number.isFinite(barStart)) return bufferOffsetSec;
-  return Math.max(0, barStart);
+  const eps = 0.05;
+  let best: (typeof plan.barHighlights)[0] | null = null;
+  for (const h of plan.barHighlights) {
+    if (h.tSec <= bufferSec + eps && (!best || h.tSec > best.tSec)) best = h;
+  }
+  if (!best) {
+    return {
+      barStartSec: Math.max(0, bufferSec),
+      measureIndex: initialMeasureIndexForBuffer(plan, bufferSec),
+    };
+  }
+  return {
+    barStartSec: Math.max(0, best.tSec),
+    measureIndex: best.measureIndex,
+  };
 }
 
 function findBufferSeekOffsetForMeasure(plan, measureIndex, currentBufSec) {
@@ -3179,6 +3715,234 @@ function findBufferSeekOffsetForMeasure(plan, measureIndex, currentBufSec) {
   return matches[0].tSec;
 }
 
+/** Scrollport for the chart (`#chartMainScroll` = `.chart-wrap`, not `<main>`). */
+function getChartScrollContainer() {
+  const byId = document.getElementById("chartMainScroll");
+  if (byId instanceof HTMLElement) return byId;
+  if (measuresEl?.parentElement instanceof HTMLElement) {
+    let n = measuresEl.parentElement;
+    while (n && n !== document.body) {
+      const st = getComputedStyle(n);
+      const oy = st.overflowY;
+      if (
+        (oy === "auto" || oy === "scroll" || oy === "overlay") &&
+        n instanceof HTMLElement
+      ) {
+        return n;
+      }
+      n = n.parentElement;
+    }
+  }
+  return null;
+}
+
+function prefersSmoothScroll() {
+  return (
+    typeof window !== "undefined" &&
+    !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches
+  );
+}
+
+/** Run after DOM/layout updates (e.g. `.playing` outline). */
+function afterLayout(callback) {
+  requestAnimationFrame(() => {
+    requestAnimationFrame(callback);
+  });
+}
+
+/** First measure index whose bar starts at or after `fromBufSec` in the plan. */
+function initialMeasureIndexForBuffer(plan, fromBufSec) {
+  if (!plan?.barHighlights?.length) return 0;
+  const eps = 0.02;
+  const upcoming = plan.barHighlights.filter((h) => h.tSec + eps >= fromBufSec);
+  if (upcoming.length) return upcoming[0].measureIndex;
+  return plan.barHighlights[plan.barHighlights.length - 1].measureIndex;
+}
+
+/**
+ * Re-apply `.measure-cell.playing` after React commits. Measure cells live under `#measuresGrid`
+ * so React does not clear them when reconciling the outer `#measures` section.
+ */
+export function syncPausedPlaybackHighlightToDom(): void {
+  if (!playbackPaused) return;
+  if (pausedPlaybackMeasureIndex == null) {
+    dbgPause("sync skip: pausedPlaybackMeasureIndex is null/undefined", {
+      pausedPlaybackMeasureIndex,
+    });
+    return;
+  }
+  if (!Number.isFinite(pausedPlaybackMeasureIndex)) {
+    dbgPause("sync skip: index not finite", { pausedPlaybackMeasureIndex });
+    return;
+  }
+  const root = getMeasuresGridRoot();
+  if (!root) {
+    dbgPause("sync skip: no root from getMeasuresGridRoot");
+    return;
+  }
+  /** Avoid `renderMeasures()` here: it unmounts nested `createRoot`s and must not run during React commit. */
+  const anyCell = root.querySelector(".measure-cell");
+  if (!anyCell) {
+    dbgPause("sync skip: no .measure-cell under root", {
+      rootTag: root.tagName,
+      rootId: root.id,
+      rootChildElementCount: root.childElementCount,
+    });
+    return;
+  }
+  const cell = root.querySelector(
+    `.measure-cell[data-index="${pausedPlaybackMeasureIndex}"]`,
+  );
+  /** Never strip `.playing` unless we can re-apply — otherwise pause leaves no highlight. */
+  if (!cell) {
+    const sample = [...root.querySelectorAll(".measure-cell")]
+      .slice(0, 8)
+      .map((el) => el.getAttribute("data-index"));
+    dbgPause("sync skip: no cell for data-index", {
+      pausedPlaybackMeasureIndex,
+      sampleDataIndices: sample,
+      totalCells: root.querySelectorAll(".measure-cell").length,
+    });
+    return;
+  }
+  const beforePlaying = root.querySelectorAll(".measure-cell.playing").length;
+  for (const el of root.querySelectorAll(".measure-cell.playing")) {
+    el.classList.remove("playing");
+  }
+  cell.classList.add("playing");
+  dbgPause("sync applied .playing", {
+    pausedPlaybackMeasureIndex,
+    beforePlaying,
+    cellDataIndex: cell.getAttribute("data-index"),
+  });
+}
+
+function scrollToPlaybackMeasureByIndex(measureIndex) {
+  const grid = getMeasuresGridRoot();
+  const cell = grid?.querySelector(
+    `.measure-cell[data-index="${measureIndex}"]`,
+  );
+  if (cell) scrollPlaybackMeasureRowIntoView(cell);
+}
+
+const SCROLL_ROW_VISIBILITY_PAD_PX = 4;
+/** Shorter scrollports: scroll when the **current** row is not fully visible. */
+const SCROLL_SMALL_VIEWPORT_HEIGHT_PX = 520;
+
+function rowFullyVisibleInScrollport(
+  container: HTMLElement,
+  rowCells: HTMLElement[],
+): boolean {
+  if (!rowCells.length) return true;
+  const cr = container.getBoundingClientRect();
+  let top = Infinity;
+  let bottom = -Infinity;
+  for (const c of rowCells) {
+    const er = c.getBoundingClientRect();
+    top = Math.min(top, er.top);
+    bottom = Math.max(bottom, er.bottom);
+  }
+  const pad = SCROLL_ROW_VISIBILITY_PAD_PX;
+  return top >= cr.top - pad && bottom <= cr.bottom + pad;
+}
+
+/**
+ * Auto-scroll during playback: tall scrollports only move when the **next** grid row is not
+ * fully visible; short scrollports move when the **current** playing row is not fully visible.
+ */
+function scrollPlaybackMeasureRowIntoView(playingCell) {
+  const grid = getMeasuresGridRoot();
+  if (!grid || !playingCell || !grid.contains(playingCell)) return;
+  afterLayout(() => {
+    const container = getChartScrollContainer();
+    const smooth = prefersSmoothScroll();
+    const behavior = smooth ? "smooth" : "auto";
+
+    const cells = [...grid.querySelectorAll(".measure-cell")];
+    if (!cells.length) return;
+
+    const EPS = 6;
+    const rowY = playingCell.offsetTop;
+    const rowCells = cells.filter((c) => Math.abs(c.offsetTop - rowY) < EPS);
+    if (!rowCells.length) return;
+
+    const anchor = rowCells[0];
+
+    if (!container || container.clientHeight < 8) {
+      anchor.scrollIntoView({ behavior, block: "nearest", inline: "nearest" });
+      return;
+    }
+
+    const vh = container.clientHeight;
+    const pad = 12;
+
+    const uniqTops = [...new Set(cells.map((c) => c.offsetTop))].sort(
+      (a, b) => a - b,
+    );
+    const nextTop = uniqTops.find((t) => t > rowY + EPS);
+    const nextRowCells =
+      nextTop !== undefined
+        ? cells.filter((c) => Math.abs(c.offsetTop - nextTop) < EPS)
+        : [];
+
+    const smallViewport = vh < SCROLL_SMALL_VIEWPORT_HEIGHT_PX;
+
+    if (smallViewport) {
+      if (rowFullyVisibleInScrollport(container, rowCells)) return;
+      anchor.scrollIntoView({ behavior, block: "nearest", inline: "nearest" });
+      return;
+    }
+
+    if (nextRowCells.length) {
+      if (rowFullyVisibleInScrollport(container, nextRowCells)) return;
+    } else {
+      if (rowFullyVisibleInScrollport(container, rowCells)) return;
+    }
+
+    const topInScroll = (el: HTMLElement) => {
+      const cr = container.getBoundingClientRect();
+      const er = el.getBoundingClientRect();
+      return er.top - cr.top + container.scrollTop;
+    };
+    const bottomInScroll = (el: HTMLElement) => {
+      const cr = container.getBoundingClientRect();
+      const er = el.getBoundingClientRect();
+      return er.bottom - cr.top + container.scrollTop;
+    };
+
+    const rowTopV = Math.min(...rowCells.map((c) => topInScroll(c)));
+    const rowBottomV = Math.max(...rowCells.map((c) => bottomInScroll(c)));
+
+    let regionBottomV = rowBottomV;
+    if (nextRowCells.length) {
+      const nextBottomV = Math.max(
+        ...nextRowCells.map((c) => bottomInScroll(c)),
+      );
+      const span = nextBottomV - rowTopV + 2 * pad;
+      if (span <= vh) {
+        regionBottomV = nextBottomV;
+      }
+    }
+
+    const wantTop = rowTopV - pad;
+    const wantBottom = regionBottomV + pad;
+    const maxScroll = Math.max(0, container.scrollHeight - vh);
+
+    let target = wantTop;
+    if (wantBottom - wantTop <= vh) {
+      target = wantTop;
+      if (target + vh < wantBottom) {
+        target = wantBottom - vh;
+      }
+    } else {
+      target = wantTop;
+    }
+    target = Math.max(0, Math.min(target, maxScroll));
+
+    container.scrollTo({ top: target, behavior });
+  });
+}
+
 function scheduleBarHighlightsFromBufferTime(plan, playAtAudio, fromBufSec) {
   for (const h of plan.barHighlights) {
     if (h.tSec + 0.001 < fromBufSec) continue;
@@ -3186,13 +3950,18 @@ function scheduleBarHighlightsFromBufferTime(plan, playAtAudio, fromBufSec) {
     playTimeouts.push(
       scheduleAtAudioTime(tAudio, () => {
         if (!playing) return;
-        for (const el of document.querySelectorAll(".measure-cell.playing")) {
+        const grid = getMeasuresGridRoot();
+        if (!grid) return;
+        for (const el of grid.querySelectorAll(".measure-cell.playing")) {
           el.classList.remove("playing");
         }
-        const cell = measuresEl?.querySelector(
+        const cell = grid.querySelector(
           `.measure-cell[data-index="${h.measureIndex}"]`,
         );
-        if (cell) cell.classList.add("playing");
+        if (cell) {
+          cell.classList.add("playing");
+          scrollPlaybackMeasureRowIntoView(cell);
+        }
       }),
     );
   }
@@ -3200,7 +3969,7 @@ function scheduleBarHighlightsFromBufferTime(plan, playAtAudio, fromBufSec) {
 
 function pausePlayback() {
   if (playbackPaused) return;
-  if (!playing) return;
+  if (!playing && !isLiveBackingOutputActive()) return;
 
   let resumeOff = 0;
   if (activeBackingSource && audioCtx) {
@@ -3208,8 +3977,21 @@ function pausePlayback() {
   } else {
     resumeOff = bufferPlayOffsetSec;
   }
+  let pausedMeasure: number | null = null;
   if (livePlaybackPlan) {
-    resumeOff = snapBufferOffsetToBarStart(livePlaybackPlan, resumeOff);
+    const bufferSecUsed = resumeOff;
+    const anchor = pauseResumeAnchorFromBufferTime(
+      livePlaybackPlan,
+      bufferSecUsed,
+    );
+    dbgPause("pause anchor", {
+      bufferSecUsed,
+      barStartSec: anchor.barStartSec,
+      measureIndex: anchor.measureIndex,
+      highlights: livePlaybackPlan.barHighlights?.length ?? 0,
+    });
+    resumeOff = anchor.barStartSec;
+    pausedMeasure = anchor.measureIndex;
   }
 
   playing = false;
@@ -3229,12 +4011,26 @@ function pausePlayback() {
 
   bufferPlayOffsetSec = resumeOff;
   playbackPaused = true;
+  pausedPlaybackMeasureIndex =
+    livePlaybackPlan != null && pausedMeasure != null ? pausedMeasure : null;
+  dbgPause("pause state after stop", {
+    bufferPlayOffsetSec: resumeOff,
+    pausedMeasure,
+    pausedPlaybackMeasureIndex,
+    hasPlan: livePlaybackPlan != null,
+    note:
+      pausedMeasure === 0 ? "measureIndex 0 is valid (first bar)" : undefined,
+  });
   applyToolbarDisabledPatch({
     playChart: false,
-    playChartButtonText: PLAY_CHART_BUTTON_DEFAULT,
+    playChartButtonText: t("transport.play"),
   });
   updateMeasuresSeekableClass();
-  setStatus("Paused.");
+  setStatus(t("status.paused"));
+  syncPausedPlaybackHighlightToDom();
+  if (pausedPlaybackMeasureIndex != null) {
+    scrollToPlaybackMeasureByIndex(pausedPlaybackMeasureIndex);
+  }
 }
 
 function seekPlaybackToMeasure(measureIndex) {
@@ -3255,13 +4051,19 @@ function seekPlaybackToMeasure(measureIndex) {
   if (target == null) return;
 
   clearPlaybackTimeouts();
-  try {
-    activeBackingSource.stop(0);
-  } catch (_) {}
-  try {
-    activeBackingSource.disconnect();
-  } catch (_) {}
+  const prevSrc = activeBackingSource;
   activeBackingSource = null;
+  if (prevSrc) {
+    try {
+      prevSrc.onended = null;
+    } catch (_) {}
+    try {
+      prevSrc.stop(0);
+    } catch (_) {}
+    try {
+      prevSrc.disconnect();
+    } catch (_) {}
+  }
 
   const playAt = audioCtx.currentTime + 0.02;
   bufferPlayStartAtAudio = playAt;
@@ -3276,7 +4078,9 @@ function seekPlaybackToMeasure(measureIndex) {
     stopPlayback();
     setStatus(
       (livePlaybackPlan?.warnOnce ? `${livePlaybackPlan.warnOnce}\n` : "") +
-        `Finished (${livePlaybackPlan?.totalBars ?? 0} bars).`,
+        t("status.finished", {
+          bars: livePlaybackPlan?.totalBars ?? 0,
+        }),
     );
   };
 
@@ -3290,30 +4094,35 @@ function seekPlaybackToMeasure(measureIndex) {
     return;
   }
 
-  for (const el of document.querySelectorAll(".measure-cell.playing")) {
-    el.classList.remove("playing");
+  const grid = getMeasuresGridRoot();
+  if (grid) {
+    for (const el of grid.querySelectorAll(".measure-cell.playing")) {
+      el.classList.remove("playing");
+    }
+    const cell = grid.querySelector(
+      `.measure-cell[data-index="${measureIndex}"]`,
+    );
+    if (cell) {
+      cell.classList.add("playing");
+      scrollPlaybackMeasureRowIntoView(cell);
+    }
   }
-  const cell = measuresEl?.querySelector(
-    `.measure-cell[data-index="${measureIndex}"]`,
-  );
-  if (cell) cell.classList.add("playing");
 
   updateMeasuresSeekableClass();
-  setStatus("Playing…");
+  setStatus(t("status.playing"));
 }
 
 function clearLivePlaybackCaches() {
   livePlaybackPlan = null;
   liveRenderedBuffer = null;
   livePlaybackDrumGain = 0;
-  livePlaybackChordGain = 0;
-  livePlaybackBassGain = 0;
   livePlaybackStyleKey = "";
   livePlaybackTimeSig = "";
   livePlaybackTempo = 120;
   bufferPlayOffsetSec = 0;
   bufferPlayStartAtAudio = 0;
   playbackPaused = false;
+  pausedPlaybackMeasureIndex = null;
 }
 
 function setChartPlaybackUiLocked(locked) {
@@ -3388,11 +4197,14 @@ function stopPlayback() {
   applyToolbarDisabledPatch({
     playChart: false,
     stopChart: true,
-    playChartButtonText: PLAY_CHART_BUTTON_DEFAULT,
+    playChartButtonText: t("transport.play"),
   });
   updateMeasuresSeekableClass();
-  for (const el of document.querySelectorAll(".measure-cell.playing")) {
-    el.classList.remove("playing");
+  const grid = getMeasuresGridRoot();
+  if (grid) {
+    for (const el of grid.querySelectorAll(".measure-cell.playing")) {
+      el.classList.remove("playing");
+    }
   }
 }
 
@@ -3401,13 +4213,17 @@ function currentSongTitleForExport() {
   if (v.startsWith("builtin:")) {
     const i = Number(v.slice(8));
     const s = defaultSongList[i];
-    return (s?.title && String(s.title).trim()) || "Song";
+    return (
+      (s?.title && String(s.title).trim()) || t("measures.defaultSongName")
+    );
   }
   if (v.startsWith("user:")) {
     const s = userSongs.find((x) => x.id === v.slice(5));
-    return (s?.title && String(s.title).trim()) || "Song";
+    return (
+      (s?.title && String(s.title).trim()) || t("measures.defaultSongName")
+    );
   }
-  return "Custom chart";
+  return t("measures.customChart");
 }
 
 function sanitizeMp3FilenameBase(name) {
@@ -3460,7 +4276,7 @@ async function exportSongToMp3(includeMetronomePreRoll) {
   }
 
   setChartPlaybackUiLocked(true);
-  if (exportBtn) exportBtn.textContent = "Working…";
+  if (exportBtn) exportBtn.textContent = t("exportMp3.working");
 
   const sustainPct =
     (clampNoteLenPct(inputFiniteNumber(chordLenEl, 80)) ?? 80) / 100;
@@ -3479,7 +4295,7 @@ async function exportSongToMp3(includeMetronomePreRoll) {
   const bassSustainPct =
     (clampNoteLenPct(inputFiniteNumber(bassLenEl, 45)) ?? 45) / 100;
 
-  setStatus("Rendering audio for MP3…");
+  setStatus(t("status.renderingAudio"));
 
   let plan: BackingTrackPlan | null = null;
   try {
@@ -3501,15 +4317,15 @@ async function exportSongToMp3(includeMetronomePreRoll) {
     });
   } catch (e) {
     setChartPlaybackUiLocked(false);
-    if (exportBtn) exportBtn.textContent = EXPORT_MP3_BUTTON_DEFAULT;
+    if (exportBtn) exportBtn.textContent = t("chartControls.exportMp3");
     setStatus(String(e.message || e), true);
     return;
   }
 
   if (!plan) {
     setChartPlaybackUiLocked(false);
-    if (exportBtn) exportBtn.textContent = EXPORT_MP3_BUTTON_DEFAULT;
-    setStatus("Could not build export timeline.", true);
+    if (exportBtn) exportBtn.textContent = t("chartControls.exportMp3");
+    setStatus(t("status.couldNotBuildTimeline"), true);
     return;
   }
 
@@ -3531,18 +4347,21 @@ async function exportSongToMp3(includeMetronomePreRoll) {
     }
   } catch (e) {
     setChartPlaybackUiLocked(false);
-    if (exportBtn) exportBtn.textContent = EXPORT_MP3_BUTTON_DEFAULT;
-    setStatus(`Render failed: ${String(e.message || e)}`, true);
+    if (exportBtn) exportBtn.textContent = t("chartControls.exportMp3");
+    setStatus(
+      t("status.renderFailed", { message: String(e.message || e) }),
+      true,
+    );
     return;
   }
 
-  setStatus("Encoding MP3…");
+  setStatus(t("status.encodingMp3"));
   let blob: Blob | undefined;
   try {
     blob = audioBufferToMp3Blob(rendered, 192);
   } catch (e) {
     setChartPlaybackUiLocked(false);
-    if (exportBtn) exportBtn.textContent = EXPORT_MP3_BUTTON_DEFAULT;
+    if (exportBtn) exportBtn.textContent = t("chartControls.exportMp3");
     setStatus(String(e.message || e), true);
     return;
   }
@@ -3551,11 +4370,15 @@ async function exportSongToMp3(includeMetronomePreRoll) {
   triggerBlobDownload(blob, `${base}.mp3`);
 
   setChartPlaybackUiLocked(false);
-  if (exportBtn) exportBtn.textContent = EXPORT_MP3_BUTTON_DEFAULT;
+  if (exportBtn) exportBtn.textContent = t("chartControls.exportMp3");
   const tail = plan.warnOnce ? `${plan.warnOnce}\n` : "";
-  const pre = includeMetronomePreRoll ? "Count-in metronome included. " : "";
+  const pre = includeMetronomePreRoll ? t("exportMp3.countInIncluded") : "";
   setStatus(
-    `${tail}${pre}Saved “${base}.mp3” (${plan.totalBars} bars, ${repeats} song repeat(s)).`,
+    `${tail}${pre}${t("status.mp3SavedLine", {
+      filename: `${base}.mp3`,
+      bars: plan.totalBars,
+      repeats,
+    })}`,
   );
 }
 
@@ -3567,62 +4390,84 @@ async function startLivePlaybackWithCountIn({
   styleKey,
   timeSig,
   tempo,
+  skipCountIn = false,
+  /** When true (e.g. resume), do not scroll — avoids “reset” feel; offset already matches the paused bar. */
+  skipInitialScroll = false,
 }) {
   if (!audioCtx || !plan || !rendered) {
     stopPlayback();
     return;
   }
 
-  const beatsPerBar = getBeatCount(styleKey, timeSig);
-  const countInMeasures = tempo >= METRONOME_HIGH_TEMPO_BPM ? 2 : 1;
-  const countInBeats = beatsPerBar * countInMeasures;
-  const beatDurSec = 60 / tempo;
-  const t0 = audioCtx.currentTime + 0.08;
-  const countInDur = countInBeats * beatDurSec;
-  const playAt = t0 + countInDur;
+  let playAt: number;
 
-  const dotEls = [];
-  if (metronomeDotsEl && metronomeCountInEl) {
-    metronomeDotsEl.innerHTML = "";
-    const appendDot = (row) => {
-      const d = document.createElement("span");
-      d.className = "metronome-dot";
-      d.setAttribute("role", "listitem");
-      row.appendChild(d);
-      dotEls.push(d);
-    };
-    if (countInMeasures === 2) {
-      for (let m = 0; m < 2; m++) {
+  if (skipCountIn) {
+    hideMetronomeCountInUi();
+    stopMetronomeCountInAudio();
+    playAt = audioCtx.currentTime + 0.08;
+  } else {
+    const beatsPerBar = getBeatCount(styleKey, timeSig);
+    const countInMeasures = tempo >= METRONOME_HIGH_TEMPO_BPM ? 2 : 1;
+    const countInBeats = beatsPerBar * countInMeasures;
+    const beatDurSec = 60 / tempo;
+    const t0 = audioCtx.currentTime + 0.08;
+    const countInDur = countInBeats * beatDurSec;
+    playAt = t0 + countInDur;
+
+    const dotEls = [];
+    if (metronomeDotsEl && metronomeCountInEl) {
+      metronomeDotsEl.innerHTML = "";
+      const appendDot = (row) => {
+        const d = document.createElement("span");
+        d.className = "metronome-dot";
+        d.setAttribute("role", "listitem");
+        row.appendChild(d);
+        dotEls.push(d);
+      };
+      if (countInMeasures === 2) {
+        for (let m = 0; m < 2; m++) {
+          const row = document.createElement("div");
+          row.className = "metronome-measure-row";
+          row.setAttribute("role", "list");
+          row.setAttribute(
+            "aria-label",
+            t("measures.metronomeMeasureAria", { n: m + 1 }),
+          );
+          for (let b = 0; b < beatsPerBar; b++) appendDot(row);
+          metronomeDotsEl.appendChild(row);
+        }
+      } else {
         const row = document.createElement("div");
         row.className = "metronome-measure-row";
         row.setAttribute("role", "list");
-        row.setAttribute("aria-label", `Measure ${m + 1}`);
-        for (let b = 0; b < beatsPerBar; b++) appendDot(row);
+        for (let i = 0; i < countInBeats; i++) appendDot(row);
         metronomeDotsEl.appendChild(row);
       }
-    } else {
-      const row = document.createElement("div");
-      row.className = "metronome-measure-row";
-      row.setAttribute("role", "list");
-      for (let i = 0; i < countInBeats; i++) appendDot(row);
-      metronomeDotsEl.appendChild(row);
+      metronomeCountInEl.hidden = false;
     }
-    metronomeCountInEl.hidden = false;
-  }
 
-  try {
-    await scheduleMetronomeCountInAudio({
-      t0,
-      beatDurSec,
-      beatsPerBar,
-      countInBeats,
-      drumGainLinear,
-      dotEls,
-    });
-  } catch (e) {
-    stopPlayback();
-    setStatus(`Metronome: ${String(e.message || e)}`, true);
-    return;
+    try {
+      await scheduleMetronomeCountInAudio({
+        t0,
+        beatDurSec,
+        beatsPerBar,
+        countInBeats,
+        drumGainLinear,
+        dotEls,
+      });
+    } catch (e) {
+      stopPlayback();
+      setStatus(
+        t("status.metronomeError", { message: String(e.message || e) }),
+        true,
+      );
+      return;
+    }
+
+    if (!playing) {
+      stopPlayback();
+      return;
+    }
   }
 
   if (!playing) {
@@ -3642,16 +4487,18 @@ async function startLivePlaybackWithCountIn({
     stopPlayback();
     setStatus(
       (plan.warnOnce ? `${plan.warnOnce}\n` : "") +
-        `Finished (${plan.totalBars} bars).`,
+        t("status.finished", { bars: plan.totalBars }),
     );
   };
+
+  const statusPlaying = `${plan.warnOnce ? `${plan.warnOnce}\n` : ""}${t("status.playing")}`;
 
   playTimeouts.push(
     scheduleAtAudioTime(playAt, () => {
       hideMetronomeCountInUi();
       stopMetronomeCountInAudio();
       if (!playing) return;
-      setStatus(`${plan.warnOnce ? `${plan.warnOnce}\n` : ""}Playing…`);
+      setStatus(statusPlaying);
     }),
   );
 
@@ -3659,9 +4506,18 @@ async function startLivePlaybackWithCountIn({
 
   try {
     setPlayChartButtonLoading(false);
-    setStatus(`${plan.warnOnce ? `${plan.warnOnce}\n` : ""}Count in…`);
+    setStatus(
+      skipCountIn
+        ? statusPlaying
+        : `${plan.warnOnce ? `${plan.warnOnce}\n` : ""}${t("status.countIn")}`,
+    );
     src.start(playAt, bufferOffsetSec);
     updateMeasuresSeekableClass();
+    if (!skipInitialScroll) {
+      scrollToPlaybackMeasureByIndex(
+        initialMeasureIndexForBuffer(plan, bufferOffsetSec),
+      );
+    }
   } catch (e) {
     stopPlayback();
     setStatus(String(e.message || e), true);
@@ -3673,66 +4529,68 @@ async function resumePlayChart() {
     void playChart();
     return;
   }
+  if (resumePlayChartInFlight) return;
 
+  const snapshotPlan = livePlaybackPlan;
+  const snapshotRendered = liveRenderedBuffer;
+  const snapshotResumeOff = bufferPlayOffsetSec;
+  const snapshotDrumGain = livePlaybackDrumGain;
+  const snapshotStyleKey = livePlaybackStyleKey;
+  const snapshotTimeSig = livePlaybackTimeSig;
+  const snapshotTempo = livePlaybackTempo;
+
+  resumePlayChartInFlight = true;
   try {
-    await ensureAudioGraph();
-    await audioCtx.resume();
-  } catch (e) {
-    setStatus(String(e.message || e), true);
-    return;
+    try {
+      await ensureAudioGraph();
+      await audioCtx.resume();
+    } catch (e) {
+      setStatus(String(e.message || e), true);
+      return;
+    }
+
+    if (
+      !playbackPaused ||
+      livePlaybackPlan !== snapshotPlan ||
+      liveRenderedBuffer !== snapshotRendered
+    ) {
+      return;
+    }
+
+    playbackPaused = false;
+    pausedPlaybackMeasureIndex = null;
+    playing = true;
+    applyToolbarDisabledPatch({
+      playChart: false,
+      stopChart: false,
+      playChartButtonText: t("transport.pause"),
+    });
+    setChartPlaybackUiLocked(true);
+    updateMeasuresSeekableClass();
+
+    await startLivePlaybackWithCountIn({
+      plan: snapshotPlan,
+      rendered: snapshotRendered,
+      drumGainLinear: snapshotDrumGain,
+      bufferOffsetSec: snapshotResumeOff,
+      styleKey: snapshotStyleKey,
+      timeSig: snapshotTimeSig,
+      tempo: snapshotTempo,
+      skipInitialScroll: true,
+    });
+  } finally {
+    resumePlayChartInFlight = false;
   }
-
-  playbackPaused = false;
-  playing = true;
-  applyToolbarDisabledPatch({
-    playChart: false,
-    stopChart: false,
-    playChartButtonText: PAUSE_CHART_BUTTON_LABEL,
-  });
-  setChartPlaybackUiLocked(true);
-
-  const plan = livePlaybackPlan;
-  const rendered = liveRenderedBuffer;
-  const drumGainLinear = livePlaybackDrumGain;
-  const styleKey = livePlaybackStyleKey;
-  const timeSig = livePlaybackTimeSig;
-  const tempo = livePlaybackTempo;
-  const resumeOff = bufferPlayOffsetSec;
-
-  try {
-    await Promise.all([
-      getDrumBuffer(audioCtx, METRONOME_COWBELL),
-      getDrumBuffer(audioCtx, METRONOME_RIM),
-    ]);
-  } catch (e) {
-    stopPlayback();
-    setStatus(`Metronome: ${String(e.message || e)}`, true);
-    return;
-  }
-
-  if (!playing) {
-    stopPlayback();
-    return;
-  }
-
-  await startLivePlaybackWithCountIn({
-    plan,
-    rendered,
-    drumGainLinear,
-    bufferOffsetSec: resumeOff,
-    styleKey,
-    timeSig,
-    tempo,
-  });
 }
 
-function onPlayTransportClick() {
-  if (playChartBtn?.disabled) return;
+function onPlayTransportClick(ev?: MouseEvent) {
+  const from = ev?.currentTarget;
+  if (from instanceof HTMLButtonElement && from.disabled) return;
   if (playbackPaused) {
     void resumePlayChart();
     return;
   }
-  if (playing) {
+  if (playing || isLiveBackingOutputActive()) {
     pausePlayback();
     return;
   }
@@ -3740,298 +4598,269 @@ function onPlayTransportClick() {
 }
 
 async function playChart() {
-  if (playing) return;
-  clearLivePlaybackCaches();
-
-  const styleKey = styleSelEl.value;
-  const timeSig = timeSigEl.value;
-  const tempo = Math.max(20, Math.min(400, Number(tempoEl.value) || 120));
-  const repeats = Math.max(1, Math.min(32, Number(songRepeatsEl.value) || 1));
-
+  if (playing || playChartInFlight || resumePlayChartInFlight) return;
+  playChartInFlight = true;
   try {
-    await ensureAudioGraph();
-    await audioCtx.resume();
-  } catch (e) {
-    setStatus(String(e.message || e), true);
-    return;
-  }
+    clearLivePlaybackCaches();
 
-  playing = true;
-  applyToolbarDisabledPatch({
-    playChart: true,
-    stopChart: false,
-    playChartButtonText: "Loading...",
-  });
-  setChartPlaybackUiLocked(true);
+    const styleKey = styleSelEl.value;
+    const timeSig = timeSigEl.value;
+    const tempo = Math.max(20, Math.min(400, Number(tempoEl.value) || 120));
+    const repeats = Math.max(1, Math.min(32, Number(songRepeatsEl.value) || 1));
 
-  normalizeAllMeasuresSlots(styleKey, timeSig);
-  const sustainPct =
-    (clampNoteLenPct(inputFiniteNumber(chordLenEl, 80)) ?? 80) / 100;
-  const chordGainLinear = Math.max(
-    0,
-    Math.min(1, (inputFiniteNumber(chordVolEl, 51) / 100) * CHORD_GAIN_MAX),
-  );
-  const drumGainLinear = Math.max(
-    0,
-    Math.min(1, (inputFiniteNumber(drumVolEl, 65) / 100) * DRUM_GAIN_MAX),
-  );
-  const bassGainLinear = Math.max(
-    0,
-    Math.min(1, (inputFiniteNumber(bassVolEl, 55) / 100) * BASS_LINE_GAIN_MAX),
-  );
-  const bassSustainPct =
-    (clampNoteLenPct(inputFiniteNumber(bassLenEl, 45)) ?? 45) / 100;
+    try {
+      await ensureAudioGraph();
+      await audioCtx.resume();
+    } catch (e) {
+      setStatus(String(e.message || e), true);
+      return;
+    }
 
-  setStatus("Rendering backing track…");
+    playing = true;
+    applyToolbarDisabledPatch({
+      playChart: true,
+      stopChart: false,
+      playChartButtonText: t("transport.loading"),
+    });
+    setChartPlaybackUiLocked(true);
+    scrollToPlaybackMeasureByIndex(0);
 
-  const metronomeDecode = Promise.all([
-    getDrumBuffer(audioCtx, METRONOME_COWBELL),
-    getDrumBuffer(audioCtx, METRONOME_RIM),
-  ]);
+    normalizeAllMeasuresSlots(styleKey, timeSig);
+    const sustainPct =
+      (clampNoteLenPct(inputFiniteNumber(chordLenEl, 80)) ?? 80) / 100;
+    const chordGainLinear = Math.max(
+      0,
+      Math.min(1, (inputFiniteNumber(chordVolEl, 51) / 100) * CHORD_GAIN_MAX),
+    );
+    const drumGainLinear = Math.max(
+      0,
+      Math.min(1, (inputFiniteNumber(drumVolEl, 65) / 100) * DRUM_GAIN_MAX),
+    );
+    const bassGainLinear = Math.max(
+      0,
+      Math.min(
+        1,
+        (inputFiniteNumber(bassVolEl, 55) / 100) * BASS_LINE_GAIN_MAX,
+      ),
+    );
+    const bassSustainPct =
+      (clampNoteLenPct(inputFiniteNumber(bassLenEl, 45)) ?? 45) / 100;
 
-  let plan: BackingTrackPlan | null = null;
-  try {
-    plan = await buildBackingTrackPlan({
-      measures,
+    setStatus(t("status.renderingBacking"));
+
+    const metronomeDecode = Promise.all([
+      getDrumBuffer(audioCtx, METRONOME_COWBELL),
+      getDrumBuffer(audioCtx, METRONOME_RIM),
+    ]);
+
+    let plan: BackingTrackPlan | null = null;
+    try {
+      plan = await buildBackingTrackPlan({
+        measures,
+        styleKey,
+        timeSig,
+        tempo,
+        repeats,
+        embellishOn: !!embellishOnEl?.checked,
+        decodeCtx: audioCtx,
+        sustainPct,
+        bassVolumePct: Math.max(
+          0,
+          Math.min(100, inputFiniteNumber(bassVolEl, 55)),
+        ),
+        bassSustainPct,
+      });
+    } catch (e) {
+      stopPlayback();
+      setStatus(String(e.message || e), true);
+      return;
+    }
+
+    if (!playing) {
+      stopPlayback();
+      return;
+    }
+
+    if (!plan) {
+      stopPlayback();
+      setStatus(t("status.stopped"));
+      return;
+    }
+
+    let rendered: AudioBuffer | undefined;
+    try {
+      rendered = await renderOfflineBackingBuffer(
+        plan,
+        chordGainLinear,
+        drumGainLinear,
+        bassGainLinear,
+      );
+    } catch (e) {
+      stopPlayback();
+      setStatus(
+        t("status.renderFailed", { message: String(e.message || e) }),
+        true,
+      );
+      return;
+    }
+
+    try {
+      await metronomeDecode;
+    } catch (e) {
+      stopPlayback();
+      setStatus(
+        t("status.metronomeError", { message: String(e.message || e) }),
+        true,
+      );
+      return;
+    }
+
+    if (!playing) {
+      stopPlayback();
+      return;
+    }
+
+    livePlaybackPlan = plan;
+    liveRenderedBuffer = rendered;
+    livePlaybackDrumGain = drumGainLinear;
+    livePlaybackStyleKey = styleKey;
+    livePlaybackTimeSig = timeSig;
+    livePlaybackTempo = tempo;
+    bufferPlayOffsetSec = 0;
+
+    await startLivePlaybackWithCountIn({
+      plan,
+      rendered,
+      drumGainLinear,
+      bufferOffsetSec: 0,
       styleKey,
       timeSig,
       tempo,
-      repeats,
-      embellishOn: !!embellishOnEl?.checked,
-      decodeCtx: audioCtx,
-      sustainPct,
-      bassVolumePct: Math.max(
-        0,
-        Math.min(100, inputFiniteNumber(bassVolEl, 55)),
-      ),
-      bassSustainPct,
     });
-  } catch (e) {
-    stopPlayback();
-    setStatus(String(e.message || e), true);
-    return;
+  } finally {
+    playChartInFlight = false;
   }
-
-  if (!playing) {
-    stopPlayback();
-    return;
-  }
-
-  if (!plan) {
-    stopPlayback();
-    setStatus("Stopped.");
-    return;
-  }
-
-  let rendered: AudioBuffer | undefined;
-  try {
-    rendered = await renderOfflineBackingBuffer(
-      plan,
-      chordGainLinear,
-      drumGainLinear,
-      bassGainLinear,
-    );
-  } catch (e) {
-    stopPlayback();
-    setStatus(`Render failed: ${String(e.message || e)}`, true);
-    return;
-  }
-
-  try {
-    await metronomeDecode;
-  } catch (e) {
-    stopPlayback();
-    setStatus(`Metronome: ${String(e.message || e)}`, true);
-    return;
-  }
-
-  if (!playing) {
-    stopPlayback();
-    return;
-  }
-
-  livePlaybackPlan = plan;
-  liveRenderedBuffer = rendered;
-  livePlaybackDrumGain = drumGainLinear;
-  livePlaybackChordGain = chordGainLinear;
-  livePlaybackBassGain = bassGainLinear;
-  livePlaybackStyleKey = styleKey;
-  livePlaybackTimeSig = timeSig;
-  livePlaybackTempo = tempo;
-  bufferPlayOffsetSec = 0;
-
-  await startLivePlaybackWithCountIn({
-    plan,
-    rendered,
-    drumGainLinear,
-    bufferOffsetSec: 0,
-    styleKey,
-    timeSig,
-    tempo,
-  });
 }
 
 export function attachChordChartApp(): void {
-  measuresEl = document.getElementById("measures");
-  metronomeCountInEl = document.getElementById("metronomeCountIn");
-  metronomeDotsEl = document.getElementById("metronomeDots");
-  chartHead = document.getElementById("chartHead");
-  statusEl = document.getElementById("status");
-  loadingBanner = document.getElementById("loading-banner");
-  playChartBtn = document.getElementById(
-    "playChart",
-  ) as HTMLButtonElement | null;
-  stopChartBtn = document.getElementById(
-    "stopChart",
-  ) as HTMLButtonElement | null;
-  addMeasureBtn = document.getElementById(
-    "addMeasure",
-  ) as HTMLButtonElement | null;
-  tempoEl = document.getElementById("tempo") as HTMLInputElement | null;
-  timeSigEl = document.getElementById("timeSig") as HTMLSelectElement | null;
-  keySigEl = document.getElementById("keySig") as HTMLSelectElement | null;
-  styleSelEl = document.getElementById("styleSel") as HTMLSelectElement | null;
-  songSelectEl = document.getElementById(
-    "songSelect",
-  ) as HTMLSelectElement | null;
-  songRepeatsEl = document.getElementById(
-    "songRepeats",
-  ) as HTMLInputElement | null;
-  drumWarnEl = document.getElementById("drumWarn");
-  chordVolEl = document.getElementById("chordVol") as HTMLInputElement | null;
-  drumVolEl = document.getElementById("drumVol") as HTMLInputElement | null;
-  chordLenEl = document.getElementById("chordLen") as HTMLInputElement | null;
-  chordVolOutEl = document.getElementById("chordVolOut");
-  drumVolOutEl = document.getElementById("drumVolOut");
-  chordLenOutEl = document.getElementById("chordLenOut");
-  bassVolEl = document.getElementById("bassVol") as HTMLInputElement | null;
-  bassVolOutEl = document.getElementById("bassVolOut");
-  bassLenEl = document.getElementById("bassLen") as HTMLInputElement | null;
-  bassLenOutEl = document.getElementById("bassLenOut");
-  embellishOnEl = document.getElementById(
-    "embellishOn",
-  ) as HTMLInputElement | null;
-  chordInstrumentEl = document.getElementById(
-    "chordInstrument",
-  ) as HTMLSelectElement | null;
-  bassInstrumentEl = document.getElementById(
-    "bassInstrument",
-  ) as HTMLSelectElement | null;
-  btnDeleteSong = document.getElementById(
-    "btnDeleteSong",
-  ) as HTMLButtonElement | null;
-  btnNewSong = document.getElementById(
-    "btnNewSong",
-  ) as HTMLButtonElement | null;
-  btnSaveSong = document.getElementById(
-    "btnSaveSong",
-  ) as HTMLButtonElement | null;
-  btnImportIreal = document.getElementById(
-    "btnImportIreal",
-  ) as HTMLButtonElement | null;
-  btnExportIreal = document.getElementById(
-    "btnExportIreal",
-  ) as HTMLButtonElement | null;
-  btnExportMp3 = document.getElementById(
-    "btnExportMp3",
-  ) as HTMLButtonElement | null;
-
-  if (!measuresEl || !playChartBtn || !stopChartBtn || !addMeasureBtn) return;
-
-  /* DOM disabled is owned here — not React `disabled` props, or re-renders reset them. */
-  applyToolbarDisabledPatch({
-    playChart: true,
-    stopChart: true,
-    exportMp3: true,
-    playChartButtonText: PLAY_CHART_BUTTON_DEFAULT,
-  });
-
-  addMeasureBtn.addEventListener("click", () => {
-    const bc = getBeatCount(styleSelEl?.value, timeSigEl?.value);
-    measures.push({ slots: Array(bc).fill(""), symbols: [] });
-    renderMeasures();
-  });
-
-  playChartBtn.addEventListener("click", () => onPlayTransportClick());
-  measuresEl.addEventListener(
-    "click",
-    (e) => {
-      if (
-        !playing ||
-        !activeBackingSource ||
-        !livePlaybackPlan ||
-        playbackPaused
-      )
-        return;
-      const t = e.target;
-      if (!(t instanceof Element)) return;
-      const cell = t.closest(".measure-cell");
-      if (!cell || !measuresEl.contains(cell)) return;
-      const idx = Number(cell.dataset.index);
-      if (!Number.isFinite(idx)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      seekPlaybackToMeasure(idx);
-    },
-    true,
-  );
-  stopChartBtn.addEventListener("click", () => {
-    stopPlayback();
-    setStatus("Stopped.");
-  });
-
-  function onMixControlInput() {
-    applyMixFromControls();
-    updateMixReadouts();
-    saveMixPrefsToStorage();
+  if (!bindChordChartDomRefs()) {
+    notifyAppInitOverlay(true, t("status.initChartFailed"), true);
+    return;
   }
-  populateInstrumentSelects();
-  loadMixPrefsFromStorage();
-  applyMixFromControls();
-  for (const el of [
-    chordVolEl,
-    drumVolEl,
-    bassVolEl,
-    bassLenEl,
-    chordLenEl,
-  ].filter(Boolean)) {
-    el?.addEventListener("input", onMixControlInput);
-    el?.addEventListener("change", onMixControlInput);
-  }
-  function onInstrumentChange() {
-    saveMixPrefsToStorage();
-    applyLiveSynthPatches();
-  }
-  chordInstrumentEl?.addEventListener("change", onInstrumentChange);
-  bassInstrumentEl?.addEventListener("change", onInstrumentChange);
-  embellishOnEl?.addEventListener("change", () => saveMixPrefsToStorage());
-  updateMixReadouts();
 
-  for (const el of [tempoEl, timeSigEl, keySigEl, styleSelEl]) {
-    el?.addEventListener("change", () => {
-      if (el === timeSigEl || el === styleSelEl) {
-        normalizeAllMeasuresSlots(styleSelEl?.value, timeSigEl?.value);
-        renderMeasures();
-      }
-      updateChartHead();
-      updateDrumWarning();
+  if (!chordChartListenersAttached) {
+    chordChartListenersAttached = true;
+
+    /* DOM disabled is owned here — not React `disabled` props, or re-renders reset them. */
+    applyToolbarDisabledPatch({
+      playChart: true,
+      stopChart: true,
+      exportMp3: true,
+      playChartButtonText: t("transport.play"),
     });
-  }
 
-  songSelectEl?.addEventListener("change", () => {
-    if (!songSelectEl || songSelectEl.disabled) return;
-    const v = songSelectEl.value;
-    if (v === "" || v === "_empty") {
-      updateSongActionState();
-      return;
+    addMeasureBtn.addEventListener("click", () => {
+      const bc = getBeatCount(styleSelEl?.value, timeSigEl?.value);
+      measures.push({ slots: Array(bc).fill(""), symbols: [] });
+      renderMeasures();
+    });
+
+    playChartBtn.addEventListener("click", (e) => onPlayTransportClick(e));
+    playChartBtnMobile?.addEventListener("click", (e) =>
+      onPlayTransportClick(e),
+    );
+    measuresEl.addEventListener(
+      "click",
+      (e) => {
+        if (
+          !playing ||
+          !activeBackingSource ||
+          !livePlaybackPlan ||
+          playbackPaused
+        )
+          return;
+        const t = e.target;
+        if (!(t instanceof Element)) return;
+        const cell = t.closest(".measure-cell");
+        if (!cell || !measuresEl.contains(cell)) return;
+        const idx = Number(cell.dataset.index);
+        if (!Number.isFinite(idx)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        seekPlaybackToMeasure(idx);
+      },
+      true,
+    );
+    const onStopClick = () => {
+      stopPlayback();
+      setStatus(t("status.stopped"));
+    };
+    stopChartBtn.addEventListener("click", onStopClick);
+    stopChartBtnMobile?.addEventListener("click", onStopClick);
+
+    function onMixControlInput() {
+      applyMixFromControls();
+      updateMixReadouts();
+      saveMixPrefsToStorage();
     }
-    if (v.startsWith("builtin:")) applyBuiltInSong(Number(v.slice(8)));
-    else if (v.startsWith("user:")) applyUserSong(v.slice(5));
-    updateSongActionState();
-  });
+    populateInstrumentSelects();
+    loadMixPrefsFromStorage();
+    applyMixFromControls();
+    for (const el of [
+      chordVolEl,
+      drumVolEl,
+      bassVolEl,
+      bassLenEl,
+      chordLenEl,
+    ].filter(Boolean)) {
+      el?.addEventListener("input", onMixControlInput);
+      el?.addEventListener("change", onMixControlInput);
+    }
+    function onInstrumentChange() {
+      saveMixPrefsToStorage();
+      applyLiveSynthPatches();
+    }
+    chordInstrumentEl?.addEventListener("change", onInstrumentChange);
+    bassInstrumentEl?.addEventListener("change", onInstrumentChange);
+    embellishOnEl?.addEventListener("change", () => saveMixPrefsToStorage());
+    updateMixReadouts();
 
-  btnImportIreal?.addEventListener("click", openImportDialog);
-  btnExportIreal?.addEventListener("click", openExportDialog);
+    for (const el of [tempoEl, timeSigEl, keySigEl, styleSelEl]) {
+      el?.addEventListener("change", () => {
+        if (el === timeSigEl || el === styleSelEl) {
+          normalizeAllMeasuresSlots(styleSelEl?.value, timeSigEl?.value);
+          renderMeasures();
+        }
+        updateChartHead();
+        updateDrumWarning();
+      });
+    }
+
+    songSelectEl?.addEventListener("change", () => {
+      if (!songSelectEl || songSelectEl.disabled) return;
+      const v = songSelectEl.value;
+      if (v === "" || v === "_empty") {
+        updateSongActionState();
+        return;
+      }
+      if (v.startsWith("builtin:")) applyBuiltInSong(Number(v.slice(8)));
+      else if (v.startsWith("user:")) applyUserSong(v.slice(5));
+      updateSongActionState();
+    });
+
+    btnImportIreal?.addEventListener("click", openImportDialog);
+    btnExportIreal?.addEventListener("click", openExportDialog);
+
+    btnSaveSong?.addEventListener("click", saveCurrentToLibrary);
+    btnNewSong?.addEventListener("click", newSongInLibrary);
+    btnDeleteSong?.addEventListener("click", deleteCurrentUserSong);
+    btnExportMp3?.addEventListener("click", () => openExportMp3Dialog());
+
+    sf2LocaleChangeListener = () => {
+      refreshImperativeSelectLabelsForLocale();
+    };
+    window.addEventListener("sf2-locale-change", sf2LocaleChangeListener);
+  }
 
   if (!chartDialogClickDelegationAttached) {
     chartDialogClickDelegationAttached = true;
@@ -4093,22 +4922,21 @@ export function attachChordChartApp(): void {
       }
     });
   }
-  btnSaveSong?.addEventListener("click", saveCurrentToLibrary);
-  btnNewSong?.addEventListener("click", newSongInLibrary);
-  btnDeleteSong?.addEventListener("click", deleteCurrentUserSong);
-  btnExportMp3?.addEventListener("click", () => openExportMp3Dialog());
 
   populateSelects();
   updateChartHead();
   renderMeasures();
   updateSongActionState();
 
+  if (chordChartAsyncInitStarted) return;
+  chordChartAsyncInitStarted = true;
+
   void (async () => {
     try {
+      notifyAppInitOverlay(true, t("init.loadingDrumIndex"), false);
       if (loadingBanner) {
-        loadingBanner.hidden = false;
         loadingBanner.classList.remove("is-error");
-        loadingBanner.textContent = "Loading drum index…";
+        loadingBanner.textContent = t("init.loadingDrumIndex");
       }
       await loadDrumManifest();
       populateSelects();
@@ -4117,37 +4945,53 @@ export function attachChordChartApp(): void {
       renderMeasures();
       updateDrumWarning();
 
-      if (loadingBanner) loadingBanner.textContent = "Downloading SoundFont…";
+      notifyAppInitOverlay(true, t("init.downloadingSoundFont"), false);
+      if (loadingBanner)
+        loadingBanner.textContent = t("init.downloadingSoundFont");
       await ensureSf2Loaded();
 
-      if (loadingBanner) loadingBanner.textContent = "Preparing synthesizer…";
+      notifyAppInitOverlay(true, t("init.preparingSynth"), false);
+      if (loadingBanner) loadingBanner.textContent = t("init.preparingSynth");
       await ensureAudioGraph();
 
-      if (loadingBanner) loadingBanner.hidden = true;
+      notifyAppInitOverlay(false);
+      if (loadingBanner) {
+        loadingBanner.textContent = "";
+        loadingBanner.classList.remove("is-error");
+      }
       applyToolbarDisabledPatch({
         playChart: false,
         exportMp3: false,
-        playChartButtonText: PLAY_CHART_BUTTON_DEFAULT,
+        playChartButtonText: t("transport.play"),
       });
-      const usage =
-        "Chord grid follows the style (e.g. Gypsy = quarter beats in 4/4; swing = 2 feel).\n" +
-        "Empty measure (all beat slots blank) = rest: drums only; harmony carry resumes in the next bar with chords.\n" +
-        "Within a bar, empty slots usually carry the previous chord; Jazz Ballad Swing does not re-strum on blanks. Chord or bass length above 100% sustains through beats with no new strike in any style.\n" +
-        "Drums use only the selected style’s files; another meter may use that style’s 4/4 loops.";
-      const prev = (statusEl?.textContent ?? "").trim();
-      setStatus(prev ? `${prev}\n\n${usage}` : `Ready.\n${usage}`);
+      const usage = t("status.usageHelp");
+      const prev = (
+        statusEl?.textContent ??
+        statusRailEl?.textContent ??
+        ""
+      ).trim();
+      setStatus(
+        prev
+          ? t("status.readyWithHelp", { prev, usage })
+          : t("status.readyFirstTime", { usage }),
+      );
     } catch (e) {
       const err = e as Error;
+      const detail = String(err.message || e);
+      notifyAppInitOverlay(
+        true,
+        t("status.couldNotFinishLoading", { detail }),
+        true,
+      );
       if (loadingBanner) {
-        loadingBanner.hidden = false;
         loadingBanner.classList.add("is-error");
-        loadingBanner.textContent = "Load error.";
+        loadingBanner.textContent = t("status.loadError");
       }
-      setStatus(String(err.message || e), true);
+      setStatus(detail, true);
       applyToolbarDisabledPatch({
         playChart: false,
         exportMp3: false,
-        playChartButtonText: PLAY_CHART_BUTTON_DEFAULT,
+        playChartButtonText: t("transport.play"),
       });
     }
   })();

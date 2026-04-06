@@ -1,8 +1,10 @@
 # Backing Track Maker
 
-> **Note:** This project is fully vibe-coded—built iteratively with heavy AI assistance. Treat it as a working sketch, not a formally specced product; expect rough edges and the occasional “how did that ship?” moment.
-
 A browser-based **chord chart player** that turns iReal-style charts into practice backing tracks: **SoundFont** harmony and bass, **synced jazz drum loops**, tempo and style controls, a **local song library**, and **MP3 export**.
+
+*This project is fully vibe-coded.*
+
+![Backing Track Maker Screenshot](images/backing-track-maker.png)
 
 ## Features
 
@@ -14,7 +16,6 @@ A browser-based **chord chart player** that turns iReal-style charts into practi
 - **Mix controls** — Levels, chord sustain, bass sustain, optional harmonic color (sus/add flavors).
 - **My library** — Save, update, and delete songs; stored in **localStorage** for this origin.
 - **Export** — Render the current chart to **MP3** (with optional count-in in the export flow).
-- **UI** — Next.js app with a dark theme and shadcn-style components (toolbar and chart use native `<select>` where the chart engine fills options imperatively).
 
 ## Requirements
 
@@ -23,8 +24,8 @@ A browser-based **chord chart player** that turns iReal-style charts into practi
 ## Setup
 
 ```bash
-git clone <repository-url>
-cd <project-directory>
+git clone https://github.com/nimah79/backing-track-maker
+cd backing-track-maker
 npm install
 ```
 
@@ -62,6 +63,6 @@ npm run format
 
 ## Tech stack
 
-- **Next.js** (App Router), **React**, **TypeScript**, **Tailwind CSS**
-- **Radix UI** primitives (dialogs, etc.)
-- **ireal-reader**, **@tonaljs** for harmony, **lamejs** for MP3 encoding in the browser
+- [**Next.js**](https://nextjs.org) (App Router), [**React**](https://react.dev), [**TypeScript**](https://www.typescriptlang.org), [**Tailwind CSS**](https://tailwindcss.com)
+- [**Radix UI**](https://www.radix-ui.com) primitives (dialogs, etc.)
+- [**ireal-reader**](https://github.com/pianosnake/ireal-reader), [**@tonaljs**](https://github.com/tonaljs/tonal) for harmony, [**lamejs**}(https://github.com/zhuker/lamejs) for MP3 encoding in the browser

@@ -4,6 +4,7 @@ import { XIcon } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import type * as React from "react";
 import { Button } from "@/components/ui/button";
+import { useI18n } from "@/i18n/context";
 import { cn } from "@/lib/utils";
 
 function Dialog({
@@ -55,6 +56,7 @@ function DialogContent({
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
@@ -62,7 +64,13 @@ function DialogContent({
         forceMount={forceMount}
         data-slot="dialog-content"
         className={cn(
-          "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
+          "fixed z-50 grid w-full gap-4 border bg-background p-6 shadow-lg duration-200 outline-none",
+          "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
+          /* Narrow viewports: bottom sheet (thumb-friendly). */
+          "max-[764px]:inset-x-0 max-[764px]:bottom-0 max-[764px]:top-auto max-[764px]:max-h-[85dvh] max-[764px]:max-w-full max-[764px]:translate-x-0 max-[764px]:translate-y-0 max-[764px]:overflow-y-auto max-[764px]:rounded-t-xl max-[764px]:rounded-b-none max-[764px]:border-x-0 max-[764px]:border-b-0 max-[764px]:px-5 max-[764px]:pt-5 max-[764px]:pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] max-[764px]:data-[state=open]:slide-in-from-bottom max-[764px]:data-[state=closed]:slide-out-to-bottom",
+          /* Desktop: centered modal + zoom; cap height so tall content scrolls inside. */
+          /* Physical left + translate centers in the viewport; logical `start` breaks in RTL. */
+          "min-[765px]:top-[50%] min-[765px]:left-1/2 min-[765px]:max-h-[min(90dvh,calc(100dvh-2rem))] min-[765px]:min-h-0 min-[765px]:max-w-[min(32rem,calc(100%-2rem))] min-[765px]:translate-x-[-50%] min-[765px]:translate-y-[-50%] min-[765px]:overflow-y-auto min-[765px]:overflow-x-hidden min-[765px]:overscroll-contain min-[765px]:rounded-lg min-[765px]:data-[state=closed]:zoom-out-95 min-[765px]:data-[state=open]:zoom-in-95",
           className,
         )}
         {...props}
@@ -71,10 +79,10 @@ function DialogContent({
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"
-            className="absolute top-4 right-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+            className="absolute top-4 end-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
           >
             <XIcon />
-            <span className="sr-only">Close</span>
+            <span className="sr-only">{t("dialogs.close")}</span>
           </DialogPrimitive.Close>
         )}
       </DialogPrimitive.Content>
@@ -86,7 +94,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("flex flex-col gap-2 text-center sm:text-left", className)}
+      className={cn("flex flex-col gap-2 text-center sm:text-start", className)}
       {...props}
     />
   );
@@ -100,6 +108,7 @@ function DialogFooter({
 }: React.ComponentProps<"div"> & {
   showCloseButton?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <div
       data-slot="dialog-footer"
@@ -112,7 +121,7 @@ function DialogFooter({
       {children}
       {showCloseButton && (
         <DialogPrimitive.Close asChild>
-          <Button variant="outline">Close</Button>
+          <Button variant="outline">{t("dialogs.close")}</Button>
         </DialogPrimitive.Close>
       )}
     </div>

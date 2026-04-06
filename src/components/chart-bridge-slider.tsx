@@ -31,17 +31,19 @@ export function ChartBridgeSlider({
 }: ChartBridgeSliderProps) {
   const [val, setVal] = React.useState(() => [clamp(defaultValue, min, max)]);
 
-  React.useEffect(() => {
-    const el = document.getElementById(id) as HTMLInputElement | null;
-    if (!el) return;
-    const read = () => {
-      const n = Number.parseFloat(el.value);
-      if (Number.isFinite(n)) setVal([clamp(n, min, max)]);
-    };
-    read();
-    el.addEventListener("input", read);
-    return () => el.removeEventListener("input", read);
-  }, [id, min, max]);
+  const hiddenRangeRef = React.useCallback(
+    (el: HTMLInputElement | null) => {
+      if (!el) return;
+      const read = () => {
+        const n = Number.parseFloat(el.value);
+        if (Number.isFinite(n)) setVal([clamp(n, min, max)]);
+      };
+      read();
+      el.addEventListener("input", read);
+      return () => el.removeEventListener("input", read);
+    },
+    [min, max],
+  );
 
   const syncHidden = React.useCallback(
     (n: number) => {
@@ -55,8 +57,9 @@ export function ChartBridgeSlider({
   );
 
   return (
-    <div className={cn("w-full min-w-[6.5rem] max-w-[10rem]", className)}>
+    <div className={cn("w-full min-w-0", className)}>
       <input
+        ref={hiddenRangeRef}
         type="range"
         id={id}
         min={min}

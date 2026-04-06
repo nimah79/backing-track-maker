@@ -1,12 +1,7 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -14,6 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useI18n } from "@/i18n/context";
 import { cn } from "@/lib/utils";
 
 /** Radix Select.Item rejects `value=""`; native `<option value="">` maps through this. */
@@ -59,6 +55,8 @@ type ToolbarSelectBridgeProps = {
   triggerClassName?: string;
   title?: string;
   "aria-label"?: string;
+  /** Filter options by a search field inside the dropdown (native `<select>` stays the source of truth). */
+  searchable?: boolean;
 };
 
 export function ToolbarSelectBridge({
@@ -67,12 +65,22 @@ export function ToolbarSelectBridge({
   triggerClassName,
   title,
   "aria-label": ariaLabel,
+  searchable = false,
 }: ToolbarSelectBridgeProps) {
-  const hostRef = useRef<HTMLDivElement>(null);
+  const { t } = useI18n();
   const nativeRef = useRef<HTMLSelectElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const valueRef = useRef(EMPTY_SENTINEL);
+  const nativeDisabledRef = useRef(false);
+  const optionsLenRef = useRef(0);
   const [options, setOptions] = useState<OptionRow[]>([]);
   const [value, setValue] = useState(EMPTY_SENTINEL);
   const [nativeDisabled, setNativeDisabled] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  valueRef.current = value;
+  nativeDisabledRef.current = nativeDisabled;
+  optionsLenRef.current = options.length;
 
   const syncFromNative = useCallback(() => {
     const sel = nativeRef.current;
@@ -89,60 +97,60 @@ export function ToolbarSelectBridge({
     setNativeDisabled(sel.disabled);
   }, []);
 
-  useLayoutEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
+  const setNativeHostRef = useCallback(
+    (host: HTMLDivElement | null) => {
+      if (!host) return;
 
-    const sel = document.createElement("select");
-    sel.id = id;
-    sel.tabIndex = -1;
-    sel.setAttribute("aria-hidden", "true");
-    host.appendChild(sel);
-    nativeRef.current = sel;
+      const sel = document.createElement("select");
+      sel.id = id;
+      sel.tabIndex = -1;
+      sel.setAttribute("aria-hidden", "true");
+      host.appendChild(sel);
+      nativeRef.current = sel;
 
-    const obs = new MutationObserver(() => {
-      syncFromNative();
-    });
-    obs.observe(sel, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
-
-    const attrObs = new MutationObserver(() => syncFromNative());
-    attrObs.observe(sel, {
-      attributes: true,
-      attributeFilter: ["disabled"],
-    });
-
-    sel.addEventListener("change", syncFromNative);
-
-    syncFromNative();
-
-    return () => {
-      obs.disconnect();
-      attrObs.disconnect();
-      sel.removeEventListener("change", syncFromNative);
-      sel.remove();
-      nativeRef.current = null;
-    };
-  }, [id, syncFromNative]);
-
-  useEffect(() => {
-    const t = window.setInterval(() => {
-      const sel = nativeRef.current;
-      if (!sel) return;
-      const nextRadix = nativeValueToRadix(sel.value);
-      if (
-        nextRadix !== value ||
-        sel.disabled !== nativeDisabled ||
-        readOptionRows(sel).length !== options.length
-      ) {
+      const obs = new MutationObserver(() => {
         syncFromNative();
-      }
-    }, 400);
-    return () => window.clearInterval(t);
-  }, [value, nativeDisabled, options.length, syncFromNative]);
+      });
+      obs.observe(sel, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+
+      const attrObs = new MutationObserver(() => syncFromNative());
+      attrObs.observe(sel, {
+        attributes: true,
+        attributeFilter: ["disabled"],
+      });
+
+      sel.addEventListener("change", syncFromNative);
+
+      syncFromNative();
+
+      const poll = window.setInterval(() => {
+        const s = nativeRef.current;
+        if (!s) return;
+        const nextRadix = nativeValueToRadix(s.value);
+        if (
+          nextRadix !== valueRef.current ||
+          s.disabled !== nativeDisabledRef.current ||
+          readOptionRows(s).length !== optionsLenRef.current
+        ) {
+          syncFromNative();
+        }
+      }, 400);
+
+      return () => {
+        window.clearInterval(poll);
+        obs.disconnect();
+        attrObs.disconnect();
+        sel.removeEventListener("change", syncFromNative);
+        sel.remove();
+        nativeRef.current = null;
+      };
+    },
+    [id, syncFromNative],
+  );
 
   const handleValueChange = (radixVal: string) => {
     const sel = nativeRef.current;
@@ -153,15 +161,35 @@ export function ToolbarSelectBridge({
     setValue(radixVal);
   };
 
+  const filteredOptions = useMemo(() => {
+    if (!searchable) return options;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter(
+      (o) =>
+        o.label.toLowerCase().includes(q) ||
+        nativeValueToRadix(o.value) === value,
+    );
+  }, [searchable, options, searchQuery, value]);
+
+  const onSelectOpenChange = useCallback((open: boolean) => {
+    if (!open) {
+      setSearchQuery("");
+      return;
+    }
+    requestAnimationFrame(() => searchInputRef.current?.focus());
+  }, []);
+
   const triggerId = chartSelectTriggerId(id);
 
   return (
     <div className={cn("relative w-full min-w-0", className)}>
-      <div ref={hostRef} className="sr-only" aria-hidden />
+      <div key={id} ref={setNativeHostRef} className="sr-only" aria-hidden />
       <Select
         value={value}
         onValueChange={handleValueChange}
         disabled={nativeDisabled}
+        onOpenChange={searchable ? onSelectOpenChange : undefined}
       >
         <SelectTrigger
           id={triggerId}
@@ -172,16 +200,45 @@ export function ToolbarSelectBridge({
         >
           <SelectValue placeholder="—" />
         </SelectTrigger>
-        <SelectContent position="popper">
-          {options.map((o) => (
-            <SelectItem
-              key={`${id}-${nativeValueToRadix(o.value)}`}
-              value={nativeValueToRadix(o.value)}
-              disabled={o.disabled}
+        <SelectContent
+          position="popper"
+          viewportClassName={searchable ? "pt-0" : undefined}
+        >
+          {searchable ? (
+            <div
+              className="sticky top-0 z-10 border-b border-border bg-popover p-1.5"
+              onPointerDown={(e) => e.preventDefault()}
             >
-              {o.label}
-            </SelectItem>
-          ))}
+              <Input
+                ref={searchInputRef}
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t("chartControls.selectSearchPlaceholder")}
+                className="h-8 text-sm"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") return;
+                  e.stopPropagation();
+                }}
+                aria-label={t("chartControls.selectSearchPlaceholder")}
+              />
+            </div>
+          ) : null}
+          {filteredOptions.length === 0 ? (
+            <div className="px-2 py-4 text-center text-sm text-muted-foreground">
+              {t("chartControls.selectNoMatches")}
+            </div>
+          ) : (
+            filteredOptions.map((o) => (
+              <SelectItem
+                key={`${id}-${nativeValueToRadix(o.value)}`}
+                value={nativeValueToRadix(o.value)}
+                disabled={o.disabled}
+              >
+                {o.label}
+              </SelectItem>
+            ))
+          )}
         </SelectContent>
       </Select>
     </div>

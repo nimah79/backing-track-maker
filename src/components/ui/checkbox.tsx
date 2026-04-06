@@ -3,13 +3,7 @@
 import { CheckIcon } from "lucide-react";
 import { Checkbox as CheckboxPrimitive } from "radix-ui";
 import type * as React from "react";
-import {
-  forwardRef,
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { forwardRef, useCallback, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -42,7 +36,6 @@ const Checkbox = forwardRef<
   },
   ref,
 ) {
-  const hostRef = useRef<HTMLDivElement>(null);
   const nativeRef = useRef<HTMLInputElement | null>(null);
   const [bridgedChecked, setBridgedChecked] = useState(false);
   const [bridgedDisabled, setBridgedDisabled] = useState(false);
@@ -54,37 +47,38 @@ const Checkbox = forwardRef<
     setBridgedDisabled(el.disabled);
   }, []);
 
-  useLayoutEffect(() => {
-    if (!nativeInputId) return;
-    const host = hostRef.current;
-    if (!host) return;
+  const setNativeHostRef = useCallback(
+    (host: HTMLDivElement | null) => {
+      if (!host || !nativeInputId) return;
 
-    const inp = document.createElement("input");
-    inp.type = "checkbox";
-    inp.id = nativeInputId;
-    if (title) inp.title = title;
-    inp.tabIndex = -1;
-    inp.setAttribute("aria-hidden", "true");
-    inp.className = "sr-only";
-    host.appendChild(inp);
-    nativeRef.current = inp;
+      const inp = document.createElement("input");
+      inp.type = "checkbox";
+      inp.id = nativeInputId;
+      if (title) inp.title = title;
+      inp.tabIndex = -1;
+      inp.setAttribute("aria-hidden", "true");
+      inp.className = "sr-only";
+      host.appendChild(inp);
+      nativeRef.current = inp;
 
-    const obs = new MutationObserver(() => syncFromNative());
-    obs.observe(inp, { attributes: true, attributeFilter: ["disabled"] });
+      const obs = new MutationObserver(() => syncFromNative());
+      obs.observe(inp, { attributes: true, attributeFilter: ["disabled"] });
 
-    inp.addEventListener("change", syncFromNative);
-    syncFromNative();
+      inp.addEventListener("change", syncFromNative);
+      syncFromNative();
 
-    const iv = window.setInterval(syncFromNative, 400);
+      const iv = window.setInterval(syncFromNative, 400);
 
-    return () => {
-      window.clearInterval(iv);
-      obs.disconnect();
-      inp.removeEventListener("change", syncFromNative);
-      inp.remove();
-      nativeRef.current = null;
-    };
-  }, [nativeInputId, title, syncFromNative]);
+      return () => {
+        window.clearInterval(iv);
+        obs.disconnect();
+        inp.removeEventListener("change", syncFromNative);
+        inp.remove();
+        nativeRef.current = null;
+      };
+    },
+    [nativeInputId, title, syncFromNative],
+  );
 
   const handleBridgedChange = useCallback(
     (value: boolean | "indeterminate") => {
@@ -115,7 +109,12 @@ const Checkbox = forwardRef<
   if (nativeInputId) {
     return (
       <>
-        <div ref={hostRef} className="sr-only" aria-hidden />
+        <div
+          key={nativeInputId}
+          ref={setNativeHostRef}
+          className="sr-only"
+          aria-hidden
+        />
         <CheckboxPrimitive.Root
           ref={ref}
           data-slot="checkbox"

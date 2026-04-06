@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   Select,
   SelectContent,
@@ -8,10 +8,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { ADD_SYMBOL_SELECT_OPTIONS } from "@/lib/chord-chart/measure-symbol-options";
+import { useI18n } from "@/i18n/context";
+import { buildAddSymbolSelectOptions } from "@/lib/chord-chart/measure-symbol-options";
 import { cn } from "@/lib/utils";
-
-const symbolItems = ADD_SYMBOL_SELECT_OPTIONS.filter((o) => o.value !== "");
 
 export type AddSymbolSelectProps = {
   measureIndex: number;
@@ -28,10 +27,15 @@ export function AddSymbolSelect({
   nativeSelectId,
   onPick,
 }: AddSymbolSelectProps) {
-  const hostRef = useRef<HTMLDivElement>(null);
+  const { t } = useI18n();
   const nativeRef = useRef<HTMLSelectElement | null>(null);
   const [value, setValue] = useState<string | undefined>(undefined);
   const [nativeDisabled, setNativeDisabled] = useState(false);
+
+  const symbolItems = useMemo(
+    () => buildAddSymbolSelectOptions().filter((o) => o.value !== ""),
+    [],
+  );
 
   const syncFromNative = useCallback(() => {
     const sel = nativeRef.current;
@@ -40,39 +44,41 @@ export function AddSymbolSelect({
     setNativeDisabled(sel.disabled);
   }, []);
 
-  useLayoutEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
+  const setNativeHostRef = useCallback(
+    (host: HTMLDivElement | null) => {
+      if (!host) return;
 
-    const sel = document.createElement("select");
-    sel.id = nativeSelectId;
-    sel.name = `addSymbol-${measureIndex}`;
-    sel.tabIndex = -1;
-    sel.setAttribute("aria-hidden", "true");
-    for (const row of ADD_SYMBOL_SELECT_OPTIONS) {
-      const o = document.createElement("option");
-      o.value = row.value;
-      o.textContent = row.label;
-      sel.appendChild(o);
-    }
-    sel.value = "";
-    host.appendChild(sel);
-    nativeRef.current = sel;
+      const sel = document.createElement("select");
+      sel.id = nativeSelectId;
+      sel.name = `addSymbol-${measureIndex}`;
+      sel.tabIndex = -1;
+      sel.setAttribute("aria-hidden", "true");
+      for (const row of buildAddSymbolSelectOptions()) {
+        const o = document.createElement("option");
+        o.value = row.value;
+        o.textContent = row.label;
+        sel.appendChild(o);
+      }
+      sel.value = "";
+      host.appendChild(sel);
+      nativeRef.current = sel;
 
-    const attrObs = new MutationObserver(() => syncFromNative());
-    attrObs.observe(sel, {
-      attributes: true,
-      attributeFilter: ["disabled"],
-    });
+      const attrObs = new MutationObserver(() => syncFromNative());
+      attrObs.observe(sel, {
+        attributes: true,
+        attributeFilter: ["disabled"],
+      });
 
-    syncFromNative();
+      syncFromNative();
 
-    return () => {
-      attrObs.disconnect();
-      sel.remove();
-      nativeRef.current = null;
-    };
-  }, [measureIndex, nativeSelectId, syncFromNative]);
+      return () => {
+        attrObs.disconnect();
+        sel.remove();
+        nativeRef.current = null;
+      };
+    },
+    [measureIndex, nativeSelectId, syncFromNative],
+  );
 
   const handleValueChange = (symbolId: string) => {
     const sel = nativeRef.current;
@@ -88,7 +94,12 @@ export function AddSymbolSelect({
 
   return (
     <div className="relative w-full min-w-0">
-      <div ref={hostRef} className="sr-only" aria-hidden />
+      <div
+        key={`${nativeSelectId}-${measureIndex}`}
+        ref={setNativeHostRef}
+        className="sr-only"
+        aria-hidden
+      />
       <Select
         value={value}
         onValueChange={handleValueChange}
@@ -100,8 +111,8 @@ export function AddSymbolSelect({
           className={cn(
             "add-symbol-select-trigger h-[1.75rem] w-full min-w-0 px-2 text-[0.68rem] font-semibold shadow-xs",
           )}
-          title="Add symbol"
-          aria-label={`Add symbol to measure ${measureIndex + 1}`}
+          title={t("addSymbol.title")}
+          aria-label={t("addSymbol.measureAria", { n: measureIndex + 1 })}
         >
           <SelectValue placeholder="+" />
         </SelectTrigger>

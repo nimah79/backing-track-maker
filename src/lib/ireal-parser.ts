@@ -640,19 +640,35 @@ export function appMeasuresToIRealMusic(measures, timeSig, beatCount) {
   return out;
 }
 
+function escIRealMeta(x) {
+  return String(x ?? "").replace(/=/g, " ");
+}
+
 /**
- * Build a shareable irealbook:// URL (percent-encoded body).
- * First tune: Title=Composer=Style=Key=n=music; further tunes: space + =Title=…
+ * Build a shareable iReal URL (percent-encoded body).
+ * - **One song:** `irealb://` plain export (`Title - rn=Composer==Style=Key=…=music`).
+ * - **Several songs:** `irealbook://` playlist (`Title=Composer=…`; further tunes: ` =Title=…`).
  */
 export function buildIRealbookUrl(songRows) {
+  if (songRows.length === 1) {
+    const s = songRows[0];
+    const title = escIRealMeta(s.title || "Untitled");
+    const composer = escIRealMeta(s.composer ?? "Unknown");
+    const style = escIRealMeta(s.style ?? "Medium Swing");
+    const key = escIRealMeta(s.key ?? "C");
+    const tr = String(s.transpose ?? "n");
+    const music = String(s.music ?? "");
+    const body = `${title} - rn=${composer}==${style}=${key}=${tr}=${music}`;
+    return `irealb://${encodeURIComponent(body)}`;
+  }
+
   let body = "";
   for (let i = 0; i < songRows.length; i++) {
     const s = songRows[i];
-    const esc = (x) => String(x ?? "").replace(/=/g, " ");
-    const title = esc(s.title || "Untitled");
-    const composer = esc(s.composer ?? "Unknown");
-    const style = esc(s.style ?? "Medium Swing");
-    const key = esc(s.key ?? "C");
+    const title = escIRealMeta(s.title || "Untitled");
+    const composer = escIRealMeta(s.composer ?? "Unknown");
+    const style = escIRealMeta(s.style ?? "Medium Swing");
+    const key = escIRealMeta(s.key ?? "C");
     const tr = String(s.transpose ?? "n");
     const music = String(s.music ?? "");
     const chunk = `${title}=${composer}=${style}=${key}=${tr}=${music}`;
