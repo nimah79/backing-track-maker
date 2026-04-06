@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "skills": {
+    "Tailwind-CSS": {
+      "source": "smithery.ai",
+      "sourceType": "well-known",
+      "computedHash": "a380a103f8aac9cc5d842dc443483dee0c66bfce42b4e5f5def8e5529cd63e19"
+    },
+    "shadcn": {
+      "source": "shadcn/ui",
+      "sourceType": "github",
+      "computedHash": "507f011a70e8b3ae242bdc0bb5b39fd91a1d4049a0f3c281991ccf84973d591c"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+.DS_Store
+.specstory
+.vscode
+node_modules
+dist
+.next
+out
+dist
+src/lib/lamejs-inlined.ts
+public/spessa-synth-processor.bundle.js
