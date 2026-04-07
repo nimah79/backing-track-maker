@@ -346,11 +346,17 @@ export function parseIRealMeasuresOnly(raw) {
 /**
  * irealb:// plain exports use "Title - rn=Composer==Style=…" before the chord block;
  * irealbook:// uses "Title=Composer=Style=…". Normalize the former so splitPlainIRealPlaylist works.
+ *
+ * Single-tune irealb links also use doubled "=" between fields, e.g.
+ * `Title=Composer==Style=Key==1r34LbKcu7…` (empty transpose). Collapse those runs.
  */
 function normalizeIRealbPlainDecoded(decoded) {
   let s = String(decoded);
   s = s.replace(/^([^=\n]+) - rn=([^=]+)==/m, "$1=$2=");
   s = s.replace(/\]\s*=\s*([^=\]\n]+?) - rn=([^=]+)==/g, "]=$1=$2=");
+  while (/=([^=\n]+)==/.test(s)) {
+    s = s.replace(/=([^=\n]+)==/g, "=$1=");
+  }
   return s;
 }
 
@@ -359,24 +365,39 @@ function normalizeIRealbPlainDecoded(decoded) {
  * Playback style (and tempo) may differ from the header row; strip the suffix from `music` for parsing.
  */
 export function extractIRealPlaybackSuffix(music) {
+  const s = String(music);
   const re = /\sZ\s+=([^=\n]+)=([^=\n]+)=([^=\n]+)$/;
-  const m = String(music).match(re);
-  if (!m) {
+  const m = s.match(re);
+  if (m) {
+    const t = Number(m[2].trim());
+    const playbackTempo =
+      Number.isFinite(t) && t > 0 && t < 500 ? Math.round(t) : null;
     return {
-      music: String(music),
-      playbackStyle: null,
-      playbackTempo: null,
-      playbackExtra: null,
+      music: `${s.slice(0, m.index).trimEnd()} Z`,
+      playbackStyle: m[1].trim(),
+      playbackTempo,
+      playbackExtra: m[3].trim(),
     };
   }
-  const t = Number(m[2].trim());
-  const playbackTempo =
-    Number.isFinite(t) && t > 0 && t < 500 ? Math.round(t) : null;
+  /** irealb sometimes ends with ` ]=playback style=BPM=extra` instead of ` Z =…`. */
+  const reAlt = /(?:\s|\])=\s*([^=\n]+)=\s*(\d+)\s*=\s*(\d+)\s*$/;
+  const m2 = s.match(reAlt);
+  if (m2) {
+    const t = Number(m2[2].trim());
+    const playbackTempo =
+      Number.isFinite(t) && t > 0 && t < 500 ? Math.round(t) : null;
+    return {
+      music: s.slice(0, m2.index).trimEnd(),
+      playbackStyle: m2[1].trim(),
+      playbackTempo,
+      playbackExtra: m2[3].trim(),
+    };
+  }
   return {
-    music: `${music.slice(0, m.index).trimEnd()} Z`,
-    playbackStyle: m[1].trim(),
-    playbackTempo,
-    playbackExtra: m[3].trim(),
+    music: s,
+    playbackStyle: null,
+    playbackTempo: null,
+    playbackExtra: null,
   };
 }
 
@@ -408,38 +429,69 @@ function plausibleSongMeta(title, composer, style) {
 }
 
 /**
+ * `afterKey` is the substring after `Title=Composer=Style=Key` — it begins with `=`.
+ * Empty transpose is encoded as two consecutive `=` in irealb (`…=Key==music`), normalized to `…=Key=music`
+ * so `music` can start immediately after the first `=`. Music may contain `=` (e.g. playback tail), so we
+ * cannot treat "next `=`" as the music boundary in that case.
+ */
+function parseTransposeAndMusicOffset(afterKey) {
+  const ak = String(afterKey);
+  if (!ak.startsWith("=")) return null;
+  const rest = ak.slice(1);
+  if (
+    rest.startsWith(IREALB_OBFUSCATION_PREFIX) ||
+    rest.startsWith("{*") ||
+    /^\[[*]/i.test(rest)
+  ) {
+    return { transpose: "", musicOffsetFromAfterKey: 1 };
+  }
+  const q = rest.indexOf("=");
+  if (q === -1) return null;
+  return {
+    transpose: rest.slice(0, q),
+    musicOffsetFromAfterKey: 1 + q + 1,
+  };
+}
+
+/**
  * Plain playlist: Title=Composer=Style=Key=transpose?=music
  * First tune has no leading "="; later tunes often follow " ]=Name=" or " =Name=".
  */
 export function splitPlainIRealPlaylist(decoded) {
   const text = String(decoded).trimStart();
-  const firstRe = /^([^=]+)=([^=]+)=([^=]+)=([^=]+)=([^=]*)=/;
+  const fourRe = /^([^=]+)=([^=]+)=([^=]+)=([^=]+)/;
   /** After space, final-bar `Z`, or repeat close `]` — next tune is `=Title=…`. */
-  const nextRe = /(?:\s|Z|\])=([^=]+)=([^=]+)=([^=]+)=([^=]+)=([^=]*)=/g;
+  const next4Re = /(?:\s|Z|\])=([^=]+)=([^=]+)=([^=]+)=([^=]+)/g;
   const matches = [];
-  const fm = firstRe.exec(text);
+  const fm = fourRe.exec(text);
   if (!fm || !plausibleSongMeta(fm[1], fm[2], fm[3])) return [];
+  const afterFirstKey = text.slice(fm.index + fm[0].length);
+  const ft = parseTransposeAndMusicOffset(afterFirstKey);
+  if (!ft) return [];
   matches.push({
     title: fm[1].trim(),
     composer: fm[2].trim(),
     style: fm[3].trim(),
     key: fm[4].trim(),
-    transpose: fm[5].trim(),
+    transpose: String(ft.transpose).trim(),
     headerStart: fm.index,
-    endMeta: fm.index + fm[0].length,
+    endMeta: fm.index + fm[0].length + ft.musicOffsetFromAfterKey,
   });
   for (;;) {
-    const m = nextRe.exec(text);
+    const m = next4Re.exec(text);
     if (m === null) break;
     if (!plausibleSongMeta(m[1], m[2], m[3])) continue;
+    const afterKey = text.slice(m.index + m[0].length);
+    const kt = parseTransposeAndMusicOffset(afterKey);
+    if (!kt) continue;
     matches.push({
       title: m[1].trim(),
       composer: m[2].trim(),
       style: m[3].trim(),
       key: m[4].trim(),
-      transpose: m[5].trim(),
+      transpose: String(kt.transpose).trim(),
       headerStart: m.index,
-      endMeta: m.index + m[0].length,
+      endMeta: m.index + m[0].length + kt.musicOffsetFromAfterKey,
     });
   }
   matches.sort((a, b) => a.headerStart - b.headerStart);
